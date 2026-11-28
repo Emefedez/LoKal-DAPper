@@ -49,6 +49,8 @@ const { registerSmtcHandlers, updateSmtcState, stopSmtcBridge } = require('./ipc
 const { registerOnlineHandlers, registerStreamScheme, registerStreamProtocol } = require('./ipc/online')
 const { registerAtmosHandlers } = require('./audio/atmos')
 const { registerSpotifyLikesHandlers } = require('./ipc/spotifyLikes')
+const { registerDacHandlers } = require('./ipc/dac')
+const { registerSpotifyOauthHandlers } = require('./ipc/spotifyOauth')
 const { registerAutomixHandlers } = require('./ipc/automix')
 const { registerFlowHandlers } = require('./ipc/flow')
 const { registerCastHandlers, shutdownCast } = require('./ipc/cast')
@@ -162,7 +164,12 @@ if (!gotTheLock) {
   })
 }
 autoUpdater.autoDownload = false
-autoUpdater.autoInstallOnAppQuit = true
+autoUpdater.autoInstallOnAppQuit = false
+// Never pull releases from upstream lokal-music/desktop: point strictly to
+// this fork (Emefedez/LoKal-DAPper) and keep update checks manual-only.
+try {
+  autoUpdater.setFeedURL({ provider: 'github', owner: 'Emefedez', repo: 'LoKal-DAPper' })
+} catch {}
 // Only ever offer stable releases. Nightlies are versioned like
 // 2.0.3-nightly.42, and for a pre-release version electron-updater switches to
 // looking for the newest release on the same "nightly" channel. There is none,
@@ -588,7 +595,7 @@ function createWindow() {
   updateThumbarButtons(mainWindow, {})
   
   
-  if (!app.isPackaged) {
+  if (!app.isPackaged && process.env.LOKAL_LOAD_DIST !== '1') {
     
     mainWindow.loadURL('http://localhost:5173')
   } else {
@@ -674,6 +681,8 @@ app.whenReady().then(async () => {
     })
   } catch (e) { console.error('registerAtmosHandlers:', e.message) }
   try { registerSpotifyLikesHandlers(ipcMain) } catch (e) { console.error('registerSpotifyLikesHandlers:', e.message) }
+  try { registerDacHandlers(ipcMain, { getWindow: () => mainWindow }) } catch (e) { console.error('registerDacHandlers:', e.message) }
+  try { registerSpotifyOauthHandlers(ipcMain, { getWindow: () => mainWindow }) } catch (e) { console.error('registerSpotifyOauthHandlers:', e.message) }
 
   // Schedule in Electron; worker threads perform the heavy SQLite export.
   try {
@@ -1073,22 +1082,9 @@ ipcMain.handle('updater:install', () => IS_LINUX_DEB ? linuxDebUpdater.install()
     }
   })
 
-  if (!app.isPackaged) {
-    console.log('[updater] skipping in dev mode')
-  } else if (IS_WINDOWS_STORE) {
-    console.log('[updater] Microsoft Store build: updates come from the Store')
-  } else if (IS_NIGHTLY) {
-    console.log(`[updater] nightly build (${app.getVersion()}): not checking for stable updates`)
-  } else if ((() => { try { return require('./ipc/db').getDB().prepare("SELECT value FROM settings WHERE key = 'auto_update'").get()?.value === '0' } catch { return false } })()) {
-    // Settings > About > Automatic Updates off: only "Check for updates" looks.
-    console.log('[updater] automatic update checks are off')
-  } else {
-    setTimeout(() => {
-      Promise.resolve(IS_LINUX_DEB ? linuxDebUpdater.check() : autoUpdater.checkForUpdates()).catch(err => {
-        console.log('[updater] check failed:', err.message)
-      })
-    }, 3000)
-  }
+  // LoKal-DAPper never auto-checks or auto-updates against upstream releases on startup.
+  // Users can still check manually from Settings -> About (pointing to Emefedez/LoKal-DAPper).
+  console.log('[updater] automatic startup update checks disabled (fork: Emefedez/LoKal-DAPper)')
 })
 app.on('window-all-closed', () => {
   try { require('./libraryWatcher').stopWatching() } catch {}

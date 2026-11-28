@@ -5,7 +5,8 @@ const path = require('node:path')
 
 const SECRET_SETTING_KEYS = new Set([
   'soulseek_api_key', 'soulseek_password', 'spicylyrics_api_key',
-  'spotify_sp_dc', 'apple_music_user_token', 'listenbrainz_token',
+  'spotify_sp_dc', 'spotify_oauth_access_token', 'spotify_oauth_refresh_token',
+  'apple_music_user_token', 'listenbrainz_token',
   'lastfm_api_secret', 'lastfm_session_key', 'yt_cookie_header',
 ])
 

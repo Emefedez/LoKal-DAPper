@@ -60,6 +60,7 @@ const Settings = lazy(() => import('./pages/Settings'))
 const Profile = lazy(() => import('./pages/Profile'))
 const Recap = lazy(() => import('./pages/Recap'))
 const Quality = lazy(() => import('./pages/Quality'))
+const DacManager = lazy(() => import('./pages/DacManager'))
 const Radio = lazy(() => import('./pages/Radio'))
 import LosslessModal from './components/LosslessModal'
 import BulkLosslessModal from './components/BulkLosslessModal'
@@ -101,6 +102,7 @@ import { THEMES, applyTheme } from './theme'
 import { usePlayerBarSurface } from './appearanceFlags'
 import { isFloatingPlayerBarSurface } from './playerBarSurface.mjs'
 import { usePerformanceMode } from './performanceMode'
+import { useLiteMode } from './liteMode'
 import { isWindowHidden, onWindowVisibility } from './windowVisibility'
 import { startSpotifyLikesSync } from './spotifyLikes'
 import { continueFlow, flowNeedsMore } from './flow/session'
@@ -297,6 +299,21 @@ function PageTransition({ gated = false, children }) {
     const timer = setTimeout(markReady, PAGE_READY_TIMEOUT_MS)
     return () => clearTimeout(timer)
   }, [ready, markReady])
+  const liteMode = useLiteMode()
+  const performanceMode = usePerformanceMode()
+  if (liteMode || performanceMode) {
+    return (
+      <PageReadyContext.Provider value={markReady}>
+        <PageShownContext.Provider value={true}>
+          <div>
+            <Suspense fallback={<div role="status" className="px-6 py-8 text-sm text-muted">Loading view…</div>}>
+              {children}
+            </Suspense>
+          </div>
+        </PageShownContext.Provider>
+      </PageReadyContext.Provider>
+    )
+  }
   return (
     <PageReadyContext.Provider value={markReady}>
       <PageShownContext.Provider value={shown}>
@@ -326,6 +343,8 @@ function PageTransition({ gated = false, children }) {
 function AnimatedRoutes() {
   const location = useLocation()
   const navigationType = useNavigationType()
+  const liteMode = useLiteMode()
+  const performanceMode = usePerformanceMode()
   const routeKey = location.pathname === '/' || location.pathname.startsWith('/home/') ? 'home' : location.pathname
   // Every page scrolls inside the same <main>, so without this a page opened
   // from a scrolled-down one (e.g. Settings from the middle of Home) inherited
@@ -335,15 +354,18 @@ function AnimatedRoutes() {
   const resetOnEnter = useRef(false)
   useEffect(() => {
     resetOnEnter.current = navigationType !== 'POP'
-  }, [routeKey, navigationType])
+    if ((liteMode || performanceMode) && navigationType !== 'POP') {
+      const main = document.querySelector('main.flex-1.overflow-y-auto')
+      if (main) main.scrollTop = 0
+    }
+  }, [routeKey, navigationType, liteMode, performanceMode])
   const handleExitComplete = () => {
     if (!resetOnEnter.current) return
     resetOnEnter.current = false
     const main = document.querySelector('main.flex-1.overflow-y-auto')
     if (main) main.scrollTop = 0
   }
-  return (
-    <AnimatePresence mode="wait" onExitComplete={handleExitComplete}>
+  const routes = (
       <Routes location={location} key={routeKey}>
         <Route path="/" element={<PageTransition gated><Home /></PageTransition>} />
         <Route path="/home/:tab/*" element={<PageTransition gated><Home /></PageTransition>} />
@@ -367,10 +389,16 @@ function AnimatedRoutes() {
         <Route path="/downloader" element={<Navigate to="/search" replace state={location.state} />} />
         <Route path="/profile" element={<PageTransition><Profile /></PageTransition>} />
         <Route path="/quality" element={<PageTransition gated><Quality /></PageTransition>} />
+        <Route path="/dac" element={<PageTransition><DacManager /></PageTransition>} />
         <Route path="/radio" element={<PageTransition gated><Radio /></PageTransition>} />
         <Route path="/recap" element={<PageTransition gated><Recap /></PageTransition>} />
         <Route path="/settings" element={<PageTransition gated><Settings /></PageTransition>} />
       </Routes>
+  )
+  if (liteMode || performanceMode) return routes
+  return (
+    <AnimatePresence mode="wait" onExitComplete={handleExitComplete}>
+      {routes}
     </AnimatePresence>
   )
 }
@@ -470,7 +498,7 @@ export default function App() {
   }, [])
   // MemoryRouter reads initialEntries only at mount; don't parse localStorage
   // again for every playback-related App render.
-  const [initialViewPath] = useState(readSavedRoute)
+  const [initialViewPath] = useState(() => (statePersistenceEnabled() ? readSavedRoute() : '/dac'))
   useEffect(() => {
     if (!api.isElectron) return
     // Capture UI preferences precisely when the worker begins an export,
@@ -536,10 +564,15 @@ export default function App() {
   const playerBarSurface = usePlayerBarSurface()
   const glassPlayerBar = isFloatingPlayerBarSurface(playerBarSurface)
   const performanceMode = usePerformanceMode()
+  const liteMode = useLiteMode()
   useEffect(() => {
     document.documentElement.classList.toggle('performance-mode', performanceMode)
-    return () => document.documentElement.classList.remove('performance-mode')
-  }, [performanceMode])
+    document.documentElement.classList.toggle('lite-mode', liteMode)
+    return () => {
+      document.documentElement.classList.remove('performance-mode')
+      document.documentElement.classList.remove('lite-mode')
+    }
+  }, [performanceMode, liteMode])
   // Pages lay out by the space they get between the sidebars (pageWidth.js).
   const pageWidthRef = usePageWidth()
   // The renderer needs only the saved codec tier, never addon credentials.
@@ -3783,20 +3816,24 @@ export default function App() {
             brings the page back as it was instead of rebuilding the app. */}
         <Activity mode={showMiniPlayer ? 'hidden' : 'visible'}>
           <>
-            <div 
-              className="fixed inset-0 bg-no-repeat -z-10"
-              style={{ 
-                backgroundImage: 'var(--bg-image)', 
-                filter: performanceMode ? 'none' : 'blur(var(--bg-blur))',
-                transform: 'scale(1.02)',
-                backgroundSize: 'var(--bg-size)',
-                backgroundPosition: 'var(--bg-position)'
-              }}
-            />
-            <div 
-              className="fixed inset-0 bg-bg -z-10" 
-              style={{ opacity: 'var(--bg-overlay)' }} 
-            />
+            {!liteMode && (
+              <>
+                <div 
+                  className="fixed inset-0 bg-no-repeat -z-10"
+                  style={{ 
+                    backgroundImage: 'var(--bg-image)', 
+                    filter: performanceMode ? 'none' : 'blur(var(--bg-blur))',
+                    transform: 'scale(1.02)',
+                    backgroundSize: 'var(--bg-size)',
+                    backgroundPosition: 'var(--bg-position)'
+                  }}
+                />
+                <div 
+                  className="fixed inset-0 bg-bg -z-10" 
+                  style={{ opacity: 'var(--bg-overlay)' }} 
+                />
+              </>
+            )}
 
             <TitleBar />
             <ReleaseRefreshBanner />
@@ -3805,7 +3842,7 @@ export default function App() {
               <main ref={pageWidthRef} className="min-w-0 flex-1 overflow-y-auto bg-transparent pb-[var(--player-space,0px)] [scrollbar-gutter:stable]">
                 <AnimatedRoutes />
               </main>
-              <RightSidebar />
+              {!liteMode && <RightSidebar />}
               {!exclusiveSidePanels && <QueuePanel />}
               {!exclusiveSidePanels && <LyricsSidePanel />}
             </div>

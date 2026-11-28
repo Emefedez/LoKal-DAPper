@@ -737,7 +737,7 @@ export default function Settings() {
       }
       if (result?.nightly) {
         setCheckingUpdate(false)
-        api.openExternal('https://github.com/lokal-music/desktop/releases')
+        api.openExternal('https://github.com/Emefedez/LoKal-DAPper/releases')
         return
       }
       if (result?.available) {

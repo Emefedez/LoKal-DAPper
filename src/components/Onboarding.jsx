@@ -1,811 +1,365 @@
-import { useTranslation } from '../i18n'
-import React, { useState, useEffect, useRef } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Music, FolderOpen, Disc3, Sparkles, ChevronRight, SkipForward, Play, Check, User, AlertCircle, Download, Settings, Zap, Palette, Link2 } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Copy, Disc3, FolderOpen, HardDrive, Link2, Palette, RefreshCw, Sparkles, Zap } from 'lucide-react'
 import { api } from '../api'
-import { useAppStore } from '../store/player'
 import { THEMES, applyTheme } from '../theme'
+import { useLiteMode, setLiteMode } from '../liteMode'
 import ProviderConnections from './ProviderConnections'
+import { useTranslation } from '../i18n'
 
-const steps = [
-  {
-    id: 'welcome',
-    title: 'Welcome to Lokal',
-    description: 'Your personal local-first music player. Enjoy your entire music library without the burden of streaming subscriptions.',
-    icon: Music,
-  },
-  {
-    id: 'local-only',
-    title: 'Important: Local Music Only',
-    description: 'Lokal is NOT a streaming service. You need to either: (1) Download music from Search (YouTube, SoundCloud, Soulseek or a pasted link), or (2) Import your existing music files from a folder on your computer.',
-    icon: AlertCircle,
-  },
-  {
-    id: 'folder',
-    title: 'Select Your Music Folder',
-    description: 'Choose a folder where your music files are stored. Lokal will scan and organize your library.',
-    icon: FolderOpen,
-  },
-  {
-    id: 'tools',
-    title: 'Download Tools (Optional)',
-    description: 'To download music from YouTube, you need yt-dlp and ffmpeg. You can download them now or later from Settings.',
-    icon: Zap,
-    isElectron: true,
-  },
-  {
-    id: 'accounts',
-    title: 'Connect Your Music Accounts',
-    description: 'Connect Last.fm for scrobbling and future discovery, and open YouTube Music in your browser. Both connections are optional and can be finished later from Settings.',
-    icon: Link2,
-  },
-  {
-    id: 'user',
-    title: 'Create Account (Optional)',
-    description: 'You can skip this, your data is stored under a guest account if you do. Create an account if you just want the looks of it.',
-    icon: User,
-  },
-  {
-    id: 'scan',
-    title: 'Scan Your Library',
-    description: 'Ready to scan your music folder and discover your tracks?',
-    icon: Disc3,
-  },
-  {
-    id: 'complete',
-    title: 'All Set!',
-    description: 'Your music library is ready. Enjoy your music with Lokal!',
-    icon: Sparkles,
-  },
+const SETUP_THEMES = ['dark', 'midnight', 'oled', 'warm', 'light', 'neonLime']
+
+const STEPS = [
+  { id: 'welcome', title: 'Welcome to LoKal-DAPper', icon: Palette },
+  { id: 'storage', title: 'Local Library & DAC Storage', icon: HardDrive },
+  { id: 'accounts', title: 'Connect Your Music Accounts', icon: Link2 },
+  { id: 'ready', title: 'Ready to Go', icon: Sparkles },
 ]
 
 export default function Onboarding({ isOpen, onComplete }) {
   const { t } = useTranslation()
-  const [currentStep, setCurrentStep] = useState(0)
-  const [musicFolder, setMusicFolder] = useState('')
-  const [scanning, setScanning] = useState(false)
-  const [scanProgress, setScanProgress] = useState({ current: 0, total: 0, isActive: false })
-  const [toolsStatus, setToolsStatus] = useState(null)
-  const [toolsLoading, setToolsLoading] = useState(false)
-  const [toolsError, setToolsError] = useState('')
-  const [toolsErrorTool, setToolsErrorTool] = useState(null)
-  const [isScanning, setIsScanning] = useState(false)
-  const [showUserForm, setShowUserForm] = useState(false)
-  const [userForm, setUserForm] = useState({ username: '', password: '', email: '' })
-  const [userError, setUserError] = useState('')
-  const [creatingUser, setCreatingUser] = useState(false)
-  const [settings, setSettings] = useState({})
-  
-  const { openAuth } = useAppStore()
   const navigate = useNavigate()
-  const scanProgressRef = useRef(null)
+  const liteMode = useLiteMode()
 
-  const updateSetting = (key, value) => {
-    setSettings(s => ({ ...s, [key]: value }))
-  }
+  const [stepIndex, setStepIndex] = useState(0)
+  const [themeKey, setThemeKey] = useState('dark')
+  const [musicFolder, setMusicFolder] = useState('')
+  const [dacFolder, setDacFolder] = useState('')
+  const [devices, setDevices] = useState([])
+  const [scanning, setScanning] = useState(false)
+  const [scanDone, setScanDone] = useState(false)
 
-  useEffect(() => {
-    if (isOpen) {
-      api.getSettings().then(s => {
-        if (s?.music_folder) {
-          setMusicFolder(s.music_folder)
-        }
-        if (s) {
-          setSettings({
-            fetch_online_artwork: s.fetch_online_artwork || '1',
-            index_while_downloading: s.index_while_downloading || '1',
-            auto_fetch_genres: s.auto_fetch_genres || '1',
-            skip_drumkit_pattern: s.skip_drumkit_pattern === '1' ? '1' : '0',
-            theme: s.theme || 'dark',
-            min_duration: s.min_duration ?? '0'
-          })
-        }
-      })
-      
-      if (api.isElectron) {
-        api.getToolsStatus().then(setToolsStatus)
-      }
-    }
-  }, [isOpen])
+  // Spotify OAuth PKCE state right inside Connect Your Music Accounts
+  const [spStatus, setSpStatus] = useState({ connected: false, clientId: '', port: 8989, redirectUri: 'http://127.0.0.1:8989/login', profile: null })
+  const [spClientId, setSpClientId] = useState('')
+  const [spConnecting, setSpConnecting] = useState(false)
+  const [spError, setSpError] = useState('')
+  const [copiedUri, setCopiedUri] = useState(false)
+  const [showMoreAccounts, setShowMoreAccounts] = useState(false)
 
   useEffect(() => {
     if (!isOpen) return
-
-    const unsubscribe = api.onScanProgress((progress) => {
-      if (progress) {
-        setScanProgress({
-          current: progress.current || 0,
-          total: progress.total || 0,
-          isActive: true
-        })
-      }
-    })
-
-    return () => {
-      unsubscribe()
-    }
-  }, [isOpen])
-
-  const handleSelectFolder = async () => {
-    const folder = await api.openFolder()
-    if (folder) {
-      setMusicFolder(folder)
-      await api.saveSettings({ music_folder: folder })
-    }
-  }
-
-  const handleSkip = async () => {
-    localStorage.setItem('lokal-onboarding-complete', 'true')
-    onComplete()
-  }
-
-  const handleScan = async () => {
-    if (!musicFolder) {
-      const folder = await api.openFolder()
-      if (folder) {
-        setMusicFolder(folder)
-        await api.saveSettings({ music_folder: folder })
-        await performScan(folder)
-      }
-      return
-    }
-    await performScan(musicFolder)
-  }
-
-  const performScan = async (folder) => {
-    setIsScanning(true)
-    setScanning(true)
-    setScanProgress({ current: 0, total: 0, isActive: true })
-    try {
-      await api.scanFolder(folder)
-      setScanProgress({ current: 0, total: 0, isActive: false })
-      setCurrentStep(steps.findIndex(s => s.id === 'complete'))
-    } catch (e) {
-      console.error('Scan error:', e)
-      setScanProgress({ current: 0, total: 0, isActive: false })
-    } finally {
-      setScanning(false)
-      setIsScanning(false)
-    }
-  }
-
-  const handleGetStarted = () => {
-    if (settings.theme) {
-      const selectedTheme = THEMES[settings.theme]
-      if (selectedTheme) {
-        applyTheme(selectedTheme.vars)
-      }
-    }
-    localStorage.setItem('lokal-onboarding-complete', 'true')
-    onComplete()
-  }
-
-  const handleNext = async () => {
-    if (currentStep === 2 && Object.keys(settings).length > 0) {
-      await api.saveSettings(settings)
-      if (settings.theme) {
-        const selectedTheme = THEMES[settings.theme]
-        if (selectedTheme) {
-          applyTheme(selectedTheme.vars)
+    let active = true
+    ;(async () => {
+      try {
+        const [settings, dacCfg, devRes, sp] = await Promise.all([
+          api.getSettings().catch(() => ({})),
+          api.dacGetConfig().catch(() => ({})),
+          api.dacDetectDevices().catch(() => ({ devices: [] })),
+          api.spotifyOauthStatus().catch(() => null),
+        ])
+        if (!active) return
+        if (settings?.theme && THEMES[settings.theme]) setThemeKey(settings.theme)
+        if (settings?.music_folder) setMusicFolder(settings.music_folder)
+        if (dacCfg?.rootPath) setDacFolder(dacCfg.rootPath)
+        if (Array.isArray(devRes?.devices)) setDevices(devRes.devices)
+        if (sp) {
+          setSpStatus(sp)
+          setSpClientId(sp.clientId || '')
         }
-      }
-    }
-    if (currentStep < steps.length - 1) {
-      if (steps[currentStep + 1].isElectron && !api.isElectron) {
-        setCurrentStep(currentStep + 2)
-        return
-      }
-      setCurrentStep(currentStep + 1)
-    }
-  }
-
-  const handleBack = () => {
-    if (currentStep > 0) {
-      if (currentStep > 1 && steps[currentStep - 1].isElectron && !api.isElectron) {
-        setCurrentStep(currentStep - 2)
-        return
-      }
-      setCurrentStep(currentStep - 1)
-    }
-  }
-
-  const downloadYtDlp = async () => {
-    if (toolsLoading) return
-    setToolsLoading(true)
-    setToolsError('')
-    setToolsErrorTool(null)
-    try {
-      const result = await api.downloadYtDlp()
-      if (result?.error) {
-        setToolsError(`yt-dlp: ${result.error}`)
-        setToolsErrorTool('yt-dlp')
-      }
-      await api.getToolsStatus().then(setToolsStatus)
-    } catch (e) {
-      console.error('Download yt-dlp error:', e)
-      setToolsError(`yt-dlp: ${e.message}`)
-      setToolsErrorTool('yt-dlp')
-    }
-    setToolsLoading(false)
-  }
-
-  const downloadFfmpeg = async () => {
-    if (toolsLoading) return
-    setToolsLoading(true)
-    setToolsError('')
-    setToolsErrorTool(null)
-    try {
-      const result = await api.downloadFfmpeg()
-      if (result?.error) {
-        setToolsError(`ffmpeg: ${result.error}`)
-        setToolsErrorTool('ffmpeg')
-      }
-      await api.getToolsStatus().then(setToolsStatus)
-    } catch (e) {
-      console.error('Download ffmpeg error:', e)
-      setToolsError(`ffmpeg: ${e.message}`)
-      setToolsErrorTool('ffmpeg')
-    }
-    setToolsLoading(false)
-  }
-
-  const retryToolDownload = () => {
-    if (toolsErrorTool === 'yt-dlp') downloadYtDlp()
-    else if (toolsErrorTool === 'ffmpeg') downloadFfmpeg()
-  }
-
-  const handleCreateUser = async () => {
-    if (!userForm.username || !userForm.password) {
-      setUserError('Username and password are required')
-      return
-    }
-    
-    setCreatingUser(true)
-    setUserError('')
-    
-    try {
-      const result = await api.register({
-        username: userForm.username,
-        password: userForm.password,
-        email: userForm.email || undefined
-      })
-      
-      if (result.error) {
-        setUserError(result.error)
-      } else {
-        handleNext()
-      }
-    } catch (e) {
-      setUserError(e.message)
-    } finally {
-      setCreatingUser(false)
-    }
-  }
-
-  const handleSkipUser = () => {
-    handleNext()
-  }
-
-  const openIntegrationSettings = (provider = 'lastfm') => {
-    localStorage.setItem('lokal-onboarding-complete', 'true')
-    onComplete()
-    navigate('/settings', { state: { category: provider === 'youtube' ? 'library' : 'integrations' } })
-  }
+      } catch {}
+    })()
+    return () => { active = false }
+  }, [isOpen])
 
   if (!isOpen) return null
 
-  const step = steps[currentStep]
+  const step = STEPS[stepIndex] || STEPS[0]
   const StepIcon = step.icon
 
-  return (
-    <AnimatePresence>
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
-        className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-md"
-      >
-        <motion.div
-          initial={{ scale: 0.9, opacity: 0 }}
-          animate={{ scale: 1, opacity: 1 }}
-          exit={{ scale: 0.9, opacity: 0 }}
-          className="bg-elevated border border-border rounded-3xl shadow-2xl w-full max-w-lg mx-4 overflow-hidden"
-        >
-          <div className="flex items-center gap-1.5 p-4 pb-0">
-            {steps.filter(s => !s.isElectron || api.isElectron).map((s, i) => {
-               const actualIndex = steps.findIndex(st => st.id === s.id)
-              return (
-                <div
-                  key={s.id}
-                  className={`h-1 flex-1 rounded-full transition-colors ${
-                    actualIndex <= currentStep ? 'bg-accent' : 'bg-border'
-                  }`}
-                />
-              )
-            })}
-          </div>
+  const pickTheme = async (key) => {
+    setThemeKey(key)
+    const theme = THEMES[key]
+    if (theme) {
+      applyTheme(theme.vars, key)
+      try { await api.saveTheme(key, {}) } catch {}
+      try { await api.saveSettings({ theme: key }) } catch {}
+    }
+  }
 
-          <div className="p-8">
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={currentStep}
-                initial={{ opacity: 0, x: 20 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -20 }}
-                transition={{ duration: 0.2 }}
-              >
-                <div className="flex justify-center mb-6">
-                  <div className="p-4 bg-accent/20 rounded-2xl">
-                    <StepIcon size={40} className="text-accent" />
+  const pickMusicFolder = async () => {
+    const folder = await api.openFolder()
+    if (!folder) return
+    setMusicFolder(folder)
+    await api.saveSettings({ music_folder: folder })
+  }
+
+  const pickDacFolder = async (explicitPath) => {
+    const folder = explicitPath || await api.openFolder()
+    if (!folder) return
+    setDacFolder(folder)
+    await api.dacSetConfig({ rootPath: folder })
+  }
+
+  const refreshDrives = async () => {
+    const res = await api.dacDetectDevices()
+    if (Array.isArray(res?.devices)) setDevices(res.devices)
+  }
+
+  const connectSpotify = async () => {
+    if (!spClientId.trim()) { setSpError('Enter your Spotify Developer Client ID first.'); return }
+    setSpError('')
+    setSpConnecting(true)
+    const res = await api.spotifyOauthConnect({ clientId: spClientId.trim(), port: spStatus.port || 8989 })
+    setSpConnecting(false)
+    if (res?.error) { setSpError(res.error); return }
+    setSpStatus(res)
+  }
+
+  const finishSetup = async (openDac = true) => {
+    try {
+      await api.saveSettings({ theme: themeKey, auto_update: '0' })
+      if (musicFolder && !scanDone) {
+        setScanning(true)
+        await api.scanFolder(musicFolder).catch(() => {})
+        setScanDone(true)
+        setScanning(false)
+      }
+    } catch {}
+    localStorage.setItem('lokal-onboarding-complete', 'true')
+    localStorage.setItem('lokal-post-onboarding-tour-shown', '1')
+    onComplete()
+    if (openDac) navigate('/dac')
+  }
+
+  const skipSetup = () => {
+    localStorage.setItem('lokal-onboarding-complete', 'true')
+    localStorage.setItem('lokal-post-onboarding-tour-shown', '1')
+    onComplete()
+  }
+
+  return (
+    <div className="fixed inset-0 z-[150] flex items-center justify-center bg-black/80 p-4">
+      <div className="w-full max-w-xl rounded-2xl border border-border bg-surface text-text shadow-2xl overflow-hidden">
+        {/* Top bar */}
+        <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent/15 text-accent">
+              <StepIcon size={16} />
+            </div>
+            <div>
+              <p className="text-[11px] font-display uppercase tracking-wider text-muted">
+                LoKal-DAPper Setup · Step {stepIndex + 1} of {STEPS.length}
+              </p>
+              <h2 className="text-sm font-semibold text-text">{t(step.title)}</h2>
+            </div>
+          </div>
+          <button type="button" onClick={skipSetup} className="text-xs text-muted hover:text-text">
+            {t('Skip')}
+          </button>
+        </div>
+
+        {/* Step content */}
+        <div className="p-5 space-y-4 max-h-[65vh] overflow-y-auto">
+          {step.id === 'welcome' && (
+            <div className="space-y-4">
+              <p className="text-xs leading-relaxed text-muted">
+                <strong className="text-text">LoKal-DAPper</strong> is a lightweight, DAC/DAP-focused fork of Lokal Music. Organize your portable player&apos;s storage, inspect lossless metadata, and cross-match your Spotify library — without heavy visual overhead or unsolicited upstream auto-updates.
+              </p>
+
+              <div className="rounded-xl border border-border bg-elevated p-3.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Zap size={16} className="text-accent shrink-0" />
+                  <div>
+                    <p className="text-xs font-medium text-text">Lite UI Mode (Spotifast-inspired)</p>
+                    <p className="text-[11px] text-muted">Flat surfaces, zero blur/animations, lower CPU &amp; GPU load. Toggle anytime in the sidebar.</p>
                   </div>
                 </div>
-
-                <h2 className="text-2xl font-bold text-white text-center mb-3">
-                  {t(step.title)}
-                </h2>
-
-                <p className="text-muted text-center text-sm leading-relaxed mb-8">
-                  {t(step.description)}
-                </p>
-
-                {step.id === 'local-only' && (
-                  <div className="space-y-3">
-                    <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-xl p-4">
-                      <div className="flex items-start gap-3">
-                        <AlertCircle size={20} className="text-yellow-400 flex-shrink-0 mt-0.5" />
-                        <div className="space-y-2 text-xs text-yellow-200/80">
-                          <p><strong>{t("NOT a streaming service!")}</strong></p>
-                          <p>{t("Lokal doesn't have any built-in music. You must:")}</p>
-                          <ul className="list-disc list-inside space-y-1 ml-1">
-                            <li>{t("Download music from Search (requires yt-dlp)")}</li>
-                            <li>{t("OR import music files from a folder on your computer")}</li>
-                          </ul>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {step.id === 'folder' && (
-                  <div className="space-y-4">
-                    <div
-                      onClick={handleSelectFolder}
-                      className="border-2 border-dashed border-border rounded-xl p-6 text-center cursor-pointer hover:border-accent/50 hover:bg-accent/5 transition-all group"
-                    >
-                      {musicFolder ? (
-                        <div className="space-y-2">
-                          <FolderOpen size={24} className="mx-auto text-accent" />
-                          <p className="text-sm text-white truncate px-4">{musicFolder}</p>
-                          <p className="text-xs text-muted">{t("Click to change folder")}</p>
-                        </div>
-                      ) : (
-                        <div className="space-y-2">
-                          <FolderOpen size={24} className="mx-auto text-muted group-hover:text-accent transition-colors" />
-                          <p className="text-sm text-muted group-hover:text-white transition-colors">{t("Click to select your music folder")}</p>
-                        </div>
-                      )}
-                    </div>
-                    
-                    <div className="bg-card/50 rounded-xl p-4 space-y-3">
-                      <p className="text-xs text-muted font-medium">{t("Quick Settings")}</p>
-                      
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm text-white">{t("Fetch Online Artwork")}</span>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); updateSetting('fetch_online_artwork', settings.fetch_online_artwork === '0' ? '1' : '0') }}
-                          className={`px-3 py-1 rounded-lg text-xs font-display uppercase tracking-wider border transition-colors ${settings.fetch_online_artwork !== '0' ? 'bg-accent/20 border-accent/50 text-accent' : 'border-border text-muted hover:text-white'}`}
-                        >
-                          {settings.fetch_online_artwork !== '0' ? 'On' : 'Off'}
-                        </button>
-                      </div>
-                      
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm text-white">{t("Index While Downloading")}</span>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); updateSetting('index_while_downloading', settings.index_while_downloading === '1' ? '0' : '1') }}
-                          className={`px-3 py-1 rounded-lg text-xs font-display uppercase tracking-wider border transition-colors ${settings.index_while_downloading === '1' ? 'bg-accent/20 border-accent/50 text-accent' : 'border-border text-muted hover:text-white'}`}
-                        >
-                          {settings.index_while_downloading === '1' ? 'On' : 'Off'}
-                        </button>
-                      </div>
-                      
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm text-white">{t("Auto-fetch Genres")}</span>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); updateSetting('auto_fetch_genres', settings.auto_fetch_genres === '0' ? '1' : '0') }}
-                          className={`px-3 py-1 rounded-lg text-xs font-display uppercase tracking-wider border transition-colors ${settings.auto_fetch_genres !== '0' ? 'bg-accent/20 border-accent/50 text-accent' : 'border-border text-muted hover:text-white'}`}
-                        >
-                          {settings.auto_fetch_genres !== '0' ? 'On' : 'Off'}
-                        </button>
-                      </div>
-                      
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm text-white">{t("Skip Drum-kit Pattern")}</span>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); updateSetting('skip_drumkit_pattern', settings.skip_drumkit_pattern === '1' ? '0' : '1') }}
-                          className={`px-3 py-1 rounded-lg text-xs font-display uppercase tracking-wider border transition-colors ${settings.skip_drumkit_pattern === '1' ? 'bg-accent/20 border-accent/50 text-accent' : 'border-border text-muted hover:text-white'}`}
-                        >
-                          {settings.skip_drumkit_pattern === '1' ? 'On' : 'Off'}
-                        </button>
-                      </div>
-                    </div>
-                    
-                    <div className="bg-card/50 rounded-xl p-4 space-y-3">
-                      <p className="text-xs text-muted font-medium flex items-center gap-2">
-                        <Palette size={14} /> {t('Theme')}
-                      </p>
-                      <div className="grid grid-cols-5 gap-2">
-                        {Object.entries(THEMES).slice(0, 5).map(([key, theme]) => (
-                          <button
-                            key={key}
-                            onClick={(e) => { e.stopPropagation(); updateSetting('theme', key) }}
-                            className={`p-2 rounded-lg border transition-all ${settings.theme === key || (!settings.theme && key === 'dark') ? 'bg-accent/20 border-accent/50' : 'bg-card border-border hover:border-accent/30'}`}
-                          >
-                            <div className="flex flex-col gap-1">
-                              <div className="flex gap-0.5">
-                                <div className="w-3 h-3 rounded" style={{ background: theme.vars['--bg'] }} />
-                                <div className="w-3 h-3 rounded" style={{ background: theme.vars['--surface'] }} />
-                                <div className="w-3 h-3 rounded" style={{ background: theme.vars['--accent'] }} />
-                              </div>
-                              <span className={`text-[8px] ${settings.theme === key || (!settings.theme && key === 'dark') ? 'text-accent' : 'text-muted'}`}>
-                                {theme.name}
-                              </span>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {step.id === 'tools' && api.isElectron && (
-                  <div className="space-y-4">
-                    {toolsError && (
-                      <div className="flex items-center justify-between gap-3 text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">
-                        <span>{toolsError}</span>
-                        {toolsErrorTool && (
-                          <button onClick={retryToolDownload} disabled={toolsLoading} className="shrink-0 px-2.5 py-1 bg-red-500/20 border border-red-500/30 rounded-md text-red-300 hover:bg-red-500/30 disabled:opacity-40">
-                            {t('Retry')}
-                          </button>
-                        )}
-                      </div>
-                    )}
-                    <div className="space-y-3">
-                      {/* yt-dlp */}
-                      <div className="flex items-center justify-between bg-card/50 rounded-xl p-3">
-                        <div className="flex items-center gap-3">
-                          <div className={`w-2 h-2 rounded-full ${toolsStatus?.ytdlp?.found ? 'bg-green-500' : 'bg-red-500'}`} />
-                          <span className="text-sm text-white">{t("yt-dlp")}</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          {toolsStatus?.ytdlp?.found ? (
-                            <span className="text-xs text-green-400">{t("Installed")}</span>
-                          ) : (
-                            <button
-                              onClick={downloadYtDlp}
-                              disabled={toolsLoading}
-                              className="px-3 py-1.5 bg-accent/20 border border-accent/30 text-accent rounded-lg text-xs hover:bg-accent/30 transition-colors disabled:opacity-40"
-                            >
-                              {toolsLoading ? t('Downloading…') : t('Download')}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* ffmpeg */}
-                      <div className="flex items-center justify-between bg-card/50 rounded-xl p-3">
-                        <div className="flex items-center gap-3">
-                          <div className={`w-2 h-2 rounded-full ${toolsStatus?.ffmpeg?.found ? 'bg-green-500' : 'bg-red-500'}`} />
-                          <span className="text-sm text-white">{t("ffmpeg")}</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          {toolsStatus?.ffmpeg?.found ? (
-                            <span className="text-xs text-green-400">{t("Installed")}</span>
-                          ) : (
-                            <button
-                              onClick={downloadFfmpeg}
-                              disabled={toolsLoading}
-                              className="px-3 py-1.5 bg-accent/20 border border-accent/30 text-accent rounded-lg text-xs hover:bg-accent/30 transition-colors disabled:opacity-40"
-                            >
-                              {toolsLoading ? t('Downloading…') : t('Download')}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                    <p className="text-xs text-muted text-center">
-                      {t('You can also download these later from Settings → External Tools')}
-                    </p>
-                  </div>
-                )}
-
-                {step.id === 'accounts' && (
-                  <ProviderConnections compact onOpenSettings={openIntegrationSettings} />
-                )}
-
-                {step.id === 'user' && (
-                  <div className="space-y-4">
-                    <div className="bg-card/50 rounded-xl p-4 space-y-3">
-                      <p className="text-xs text-muted">
-                        {t("This feature originally existed when the project was server-based. Now that Lokal is local-first, you can skip this; all your data is stored on this device.")}
-                      </p>
-                      
-                      {!showUserForm ? (
-                        <button
-                          onClick={() => setShowUserForm(true)}
-                          className="w-full py-2.5 bg-accent/20 border border-accent/30 text-accent rounded-xl text-sm font-medium hover:bg-accent/30 transition-colors"
-                        >
-                          {t('Create Account (Optional)')}
-                        </button>
-                      ) : (
-                        <div className="space-y-3">
-                          <input
-                            type="text"
-                            placeholder={t("Username")}
-                            value={userForm.username}
-                            onChange={(e) => setUserForm({...userForm, username: e.target.value})}
-                            className="w-full px-3 py-2 bg-card border border-border rounded-xl text-sm text-white placeholder:text-muted focus:outline-none focus:border-accent"
-                          />
-                          <input
-                            type="email"
-                            placeholder={t("Email (optional)")}
-                            value={userForm.email}
-                            onChange={(e) => setUserForm({...userForm, email: e.target.value})}
-                            className="w-full px-3 py-2 bg-card border border-border rounded-xl text-sm text-white placeholder:text-muted focus:outline-none focus:border-accent"
-                          />
-                          <input
-                            type="password"
-                            placeholder={t("Password")}
-                            value={userForm.password}
-                            onChange={(e) => setUserForm({...userForm, password: e.target.value})}
-                            className="w-full px-3 py-2 bg-card border border-border rounded-xl text-sm text-white placeholder:text-muted focus:outline-none focus:border-accent"
-                          />
-                          {userError && <p className="text-xs text-red-400">{userError}</p>}
-                          <div className="flex gap-2">
-                            <button
-                              onClick={handleCreateUser}
-                              disabled={creatingUser}
-                              className="flex-1 py-2 bg-accent rounded-xl text-sm font-medium text-white hover:bg-accent/80 transition-colors disabled:opacity-40"
-                            >
-                              {creatingUser ? t('Creating…') : t('Create Account')}
-                            </button>
-                            <button
-                              onClick={() => {
-                                setShowUserForm(false)
-                                setUserForm({ username: '', password: '', email: '' })
-                                setUserError('')
-                              }}
-                              className="px-4 py-2 bg-card border border-border rounded-xl text-sm text-muted hover:text-white transition-colors"
-                            >
-                              {t('Cancel')}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {step.id === 'scan' && (
-                  <div className="space-y-4">
-                    {scanning ? (
-                      <div className="text-center space-y-4">
-                        <div className="relative">
-                          <Disc3 size={48} className="mx-auto text-accent animate-spin" />
-                        </div>
-                        <div className="space-y-2">
-                          <p className="text-sm text-white">{t('Scanning your music library…')}</p>
-                          {scanProgress.isActive && scanProgress.total > 0 && (
-                            <p className="text-xs text-muted">
-                              {scanProgress.current} / {scanProgress.total} {t('tracks')}
-                            </p>
-                          )}
-                        </div>
-                        <div className="w-full bg-border rounded-full h-2 overflow-hidden">
-                          <motion.div 
-                            className="h-full bg-accent"
-                            initial={{ width: 0 }}
-                            animate={{ 
-                              width: scanProgress.isActive && scanProgress.total > 0 
-                                ? `${(scanProgress.current / scanProgress.total) * 100}%` 
-                                : '0%' 
-                            }}
-                          />
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="bg-card/50 rounded-xl p-4 space-y-3">
-                        <div className="flex items-center gap-3">
-                          <FolderOpen size={18} className="text-accent" />
-                        <p className="text-sm text-white truncate">{musicFolder || t('No folder selected')}</p>
-                        </div>
-                        <p className="text-xs text-muted">
-                          {t('Your music folder is set. Ready to scan and discover your tracks!')}
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {step.id === 'complete' && (
-                  <div className="text-center space-y-4">
-                    <div className="p-4 bg-green-500/20 rounded-full inline-flex">
-                      <Check size={40} className="text-green-400" />
-                    </div>
-                    <p className="text-sm text-muted">
-                      {t('Your library has been scanned and is ready to play!')}
-                    </p>
-                    <div className="bg-card/50 rounded-xl p-3 text-xs text-muted">
-                      <p>{t("Next steps:")}</p>
-                      <ul className="list-disc list-inside mt-2 space-y-1">
-                        <li>{t("Search for music online, or paste a link, to download it")}</li>
-                        <li>{t("Use the Player to play your tracks")}</li>
-                        <li>{t("Search for tracks, artists, albums, and genres")}</li>
-                      </ul>
-                    </div>
-                  </div>
-                )}
-              </motion.div>
-            </AnimatePresence>
-          </div>
-
-          <div className="px-8 pb-8">
-            {currentStep === 0 && (
-              <div className="flex gap-3">
-                <button
-                  onClick={handleSkip}
-                  className="flex-1 py-3 bg-card border border-border rounded-xl text-sm text-muted hover:text-white hover:border-accent/30 transition-colors flex items-center justify-center gap-2"
-                >
-                  <SkipForward size={16} />
-                  {t('Skip Setup')}
-                </button>
-                <button
-                  onClick={handleNext}
-                  className="flex-1 py-3 bg-accent rounded-xl text-sm font-medium text-white hover:bg-accent/80 transition-colors flex items-center justify-center gap-2"
-                >
-                  {t('Get Started')}
-                  <ChevronRight size={16} />
+                <button type="button" onClick={() => setLiteMode(!liteMode)}
+                  className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium ${liteMode ? 'border-accent/60 bg-accent/15 text-accent' : 'border-border bg-card text-muted hover:text-text'}`}>
+                  {liteMode ? 'On' : 'Off'}
                 </button>
               </div>
-            )}
 
-            {currentStep === 1 && (
-              <div className="flex gap-3">
-                <button
-                  onClick={handleBack}
-                  className="flex-1 py-3 bg-card border border-border rounded-xl text-sm text-muted hover:text-white hover:border-accent/30 transition-colors flex items-center justify-center gap-2"
-                >
-                  {t('Back')}
-                </button>
-                <button
-                  onClick={handleNext}
-                  className="flex-1 py-3 bg-accent rounded-xl text-sm font-medium text-white hover:bg-accent/80 transition-colors flex items-center justify-center gap-2"
-                >
-                  {t('I Understand')}
-                  <ChevronRight size={16} />
-                </button>
+              <div>
+                <p className="mb-2 text-xs font-medium text-text">Choose Theme</p>
+                <div className="grid grid-cols-3 gap-2">
+                  {SETUP_THEMES.map(key => {
+                    const theme = THEMES[key]
+                    if (!theme) return null
+                    const active = themeKey === key
+                    return (
+                      <button key={key} type="button" onClick={() => pickTheme(key)}
+                        className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs ${active ? 'border-accent bg-accent/10 text-text' : 'border-border bg-elevated text-muted hover:text-text'}`}>
+                        <span className="flex h-4 w-4 shrink-0 overflow-hidden rounded-full border border-white/20">
+                          <span className="w-1/2 h-full" style={{ background: theme.vars['--bg'] }} />
+                          <span className="w-1/2 h-full" style={{ background: theme.vars['--accent'] }} />
+                        </span>
+                        <span className="truncate">{theme.name}</span>
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
-            )}
+            </div>
+          )}
 
-            {currentStep === 2 && (
-              <div className="flex gap-3">
-                <button
-                  onClick={handleBack}
-                  className="flex-1 py-3 bg-card border border-border rounded-xl text-sm text-muted hover:text-white hover:border-accent/30 transition-colors flex items-center justify-center gap-2"
-                >
-                  {t('Back')}
-                </button>
-                <button
-                  onClick={handleNext}
-                  disabled={!musicFolder}
-                  className="flex-1 py-3 bg-accent rounded-xl text-sm font-medium text-white hover:bg-accent/80 transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                >
-                  {t('Continue')}
-                  <ChevronRight size={16} />
-                </button>
+          {step.id === 'storage' && (
+            <div className="space-y-4">
+              {/* DAC / DAP Storage Folder */}
+              <div className="rounded-xl border border-border bg-elevated p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-text">1. Portable DAC / DAP Storage</p>
+                    <p className="text-[11px] text-muted">Pick your mounted DAC/DAP drive or SD card folder to inspect, organize, tag, and sync.</p>
+                  </div>
+                  <div className="flex gap-1.5 shrink-0">
+                    <button type="button" onClick={refreshDrives} title="Detect drives"
+                      className="rounded-lg border border-border bg-card p-1.5 text-muted hover:text-text">
+                      <RefreshCw size={13} />
+                    </button>
+                    <button type="button" onClick={() => pickDacFolder()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-2.5 py-1.5 text-xs font-semibold text-slate-950">
+                      <HardDrive size={13} /> Browse DAC
+                    </button>
+                  </div>
+                </div>
+                {dacFolder && <p className="truncate rounded bg-base px-2.5 py-1.5 font-mono text-[11px] text-accent">{dacFolder}</p>}
+                {devices.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {devices.map(dev => (
+                      <button key={dev.path} type="button" onClick={() => pickDacFolder(dev.path)}
+                        className={`rounded border px-2 py-1 text-[11px] ${dacFolder === dev.path ? 'border-accent bg-accent/15 text-accent' : 'border-border bg-card text-muted hover:text-text'}`}>
+                        {dev.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
-            )}
 
-            {step.id === 'tools' && (
-              <div className="flex gap-3">
-                <button
-                  onClick={handleBack}
-                  className="flex-1 py-3 bg-card border border-border rounded-xl text-sm text-muted hover:text-white hover:border-accent/30 transition-colors flex items-center justify-center gap-2"
-                >
-                  {t('Back')}
-                </button>
-                <button
-                  onClick={handleNext}
-                  className="flex-1 py-3 bg-accent rounded-xl text-sm font-medium text-white hover:bg-accent/80 transition-colors flex items-center justify-center gap-2"
-                >
-                  {api.isElectron ? t('Continue') : t('Skip (Web Mode)')}
-                  <ChevronRight size={16} />
-                </button>
+              {/* Local Music Library Folder */}
+              <div className="rounded-xl border border-border bg-elevated p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-text">2. Computer Music Folder (Optional)</p>
+                    <p className="text-[11px] text-muted">Your local lossless archive used for playback and matching/syncing tracks onto your DAC.</p>
+                  </div>
+                  <button type="button" onClick={pickMusicFolder}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs text-text hover:bg-base">
+                    <FolderOpen size={13} /> Choose Folder
+                  </button>
+                </div>
+                {musicFolder && <p className="truncate rounded bg-base px-2.5 py-1.5 font-mono text-[11px] text-text">{musicFolder}</p>}
               </div>
-            )}
+            </div>
+          )}
 
-            {step.id === 'user' && (
-              <div className="flex gap-3">
-                <button
-                  onClick={handleSkipUser}
-                  className="flex-1 py-3 bg-card border border-border rounded-xl text-sm text-muted hover:text-white hover:border-accent/30 transition-colors flex items-center justify-center gap-2"
-                >
-                  <SkipForward size={16} />
-                  {t('Skip (Use Locally)')}
-                </button>
-                <button
-                  onClick={handleNext}
-                  className="flex-1 py-3 bg-accent rounded-xl text-sm font-medium text-white hover:bg-accent/80 transition-colors flex items-center justify-center gap-2"
-                >
-                  {t('Continue')}
-                  <ChevronRight size={16} />
-                </button>
-              </div>
-            )}
-
-            {step.id === 'accounts' && (
-              <div className="flex gap-3">
-                <button
-                  onClick={handleNext}
-                  className="flex-1 py-3 bg-card border border-border rounded-xl text-sm text-muted hover:text-white hover:border-accent/30 transition-colors flex items-center justify-center gap-2"
-                >
-                  <SkipForward size={16} />
-                  {t('Do This Later')}
-                </button>
-                <button
-                  onClick={handleNext}
-                  className="flex-1 py-3 bg-accent rounded-xl text-sm font-medium text-white hover:bg-accent/80 transition-colors flex items-center justify-center gap-2"
-                >
-                  {t('Continue')}
-                  <ChevronRight size={16} />
-                </button>
-              </div>
-            )}
-
-            {step.id === 'scan' && (
-              <div className="flex gap-3">
-                <button
-                  onClick={handleGetStarted}
-                  disabled={scanning}
-                  className="flex-1 py-3 bg-card border border-border rounded-xl text-sm text-muted hover:text-white hover:border-accent/30 transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                >
-                  <SkipForward size={16} />
-                  {t('Scan Later')}
-                </button>
-                <button
-                  onClick={handleScan}
-                  disabled={scanning}
-                  className="flex-1 py-3 bg-accent rounded-xl text-sm font-medium text-white hover:bg-accent/80 transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                >
-                  {scanning ? (
-                    <>
-                      <Disc3 size={16} className="animate-spin" />
-                      {t('Scanning…')}
-                    </>
-                  ) : (
-                    <>
-                      <Play size={16} />
-                      {t('Scan Now')}
-                    </>
+          {step.id === 'accounts' && (
+            <div className="space-y-4">
+              {/* Primary: Official Spotify OAuth PKCE */}
+              <div className="rounded-xl border border-border bg-elevated p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-text">Spotify (Official Web API · OAuth 2.0 + PKCE)</p>
+                    <p className="text-[11px] text-muted">Read-only access to Liked Songs, playlists, and albums to match against your local library &amp; DAC.</p>
+                  </div>
+                  {spStatus.connected && (
+                    <span className="shrink-0 rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2.5 py-0.5 text-[11px] text-emerald-300">
+                      Connected{spStatus.profile?.displayName ? `: ${spStatus.profile.displayName}` : ''}
+                    </span>
                   )}
-                </button>
-              </div>
-            )}
+                </div>
 
-             {step.id === 'complete' && (
-              <button
-                onClick={handleGetStarted}
-                className="w-full py-3 bg-accent rounded-xl text-sm font-medium text-white hover:bg-accent/80 transition-colors flex items-center justify-center gap-2"
-              >
-                <Check size={16} />
-                {t('Start Listening')}
-              </button>
-            )}
+                {!spStatus.connected && (
+                  <div className="space-y-2">
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] text-muted">Spotify Developer Client ID</label>
+                        <input value={spClientId} onChange={e => setSpClientId(e.target.value)}
+                          placeholder="Paste Client ID from Spotify Dashboard"
+                          className="w-full rounded-lg border border-border bg-base px-2.5 py-1.5 font-mono text-xs text-text outline-none focus:border-accent" />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] text-muted">Redirect URI to add in Spotify</label>
+                        <div className="flex gap-1">
+                          <input readOnly value={spStatus.redirectUri || 'http://127.0.0.1:8989/login'}
+                            className="w-full rounded-lg border border-border bg-card px-2 py-1.5 font-mono text-[11px] text-muted" />
+                          <button type="button"
+                            onClick={() => { navigator.clipboard?.writeText(spStatus.redirectUri || 'http://127.0.0.1:8989/login'); setCopiedUri(true); setTimeout(() => setCopiedUri(false), 1500) }}
+                            className="rounded-lg border border-border bg-card px-2 text-muted hover:text-text">
+                            {copiedUri ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                    {spError && <p className="text-xs text-red-400">{spError}</p>}
+                    <div className="flex items-center gap-2">
+                      <button type="button" disabled={spConnecting || !spClientId.trim()} onClick={connectSpotify}
+                        className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40">
+                        {spConnecting ? 'Waiting for browser sign-in…' : 'Sign In with Spotify'}
+                      </button>
+                      {spConnecting && (
+                        <button type="button" onClick={() => { api.spotifyOauthCancelConnect(); setSpConnecting(false) }}
+                          className="rounded-lg border border-border px-2.5 py-1.5 text-xs text-muted hover:text-text">Cancel</button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Optional legacy Lokal accounts (Last.fm / YouTube Music) */}
+              <div className="rounded-xl border border-border bg-elevated/60 p-3">
+                <button type="button" onClick={() => setShowMoreAccounts(v => !v)}
+                  className="flex w-full items-center justify-between text-xs text-muted hover:text-text">
+                  <span>Other optional accounts (Last.fm, YouTube Music)</span>
+                  <span>{showMoreAccounts ? 'Hide' : 'Show'}</span>
+                </button>
+                {showMoreAccounts && (
+                  <div className="mt-3">
+                    <ProviderConnections compact />
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {step.id === 'ready' && (
+            <div className="space-y-3 text-xs">
+              <p className="text-muted">Everything is configured for your DAC &amp; local library workflow:</p>
+              <div className="rounded-xl border border-border bg-elevated p-3.5 space-y-1.5">
+                <div className="flex justify-between gap-2"><span className="text-muted">Theme &amp; UI</span><span className="text-text">{THEMES[themeKey]?.name || themeKey} · Lite UI {liteMode ? 'On' : 'Off'}</span></div>
+                <div className="flex justify-between gap-2"><span className="text-muted">DAC Folder</span><span className="truncate font-mono text-text">{dacFolder || 'Not set yet'}</span></div>
+                <div className="flex justify-between gap-2"><span className="text-muted">Local Library</span><span className="truncate font-mono text-text">{musicFolder || 'Not set yet'}</span></div>
+                <div className="flex justify-between gap-2"><span className="text-muted">Spotify OAuth</span><span className="text-text">{spStatus.connected ? `Connected (${spStatus.profile?.displayName || 'OK'})` : 'Not connected'}</span></div>
+                <div className="flex justify-between gap-2"><span className="text-muted">Upstream Auto-Updates</span><span className="text-emerald-300">Disabled (tracks Emefedez/LoKal-DAPper)</span></div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Footer controls */}
+        <div className="flex items-center justify-between border-t border-border bg-elevated/40 px-5 py-3">
+          <button type="button" disabled={stepIndex === 0} onClick={() => setStepIndex(i => Math.max(0, i - 1))}
+            className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:text-text disabled:opacity-30">
+            <ChevronLeft size={14} /> Back
+          </button>
+
+          <div className="flex items-center gap-1.5">
+            {STEPS.map((s, idx) => (
+              <span key={s.id} className={`h-1.5 rounded-full ${idx === stepIndex ? 'w-5 bg-accent' : 'w-1.5 bg-border2'}`} />
+            ))}
           </div>
-        </motion.div>
-      </motion.div>
-    </AnimatePresence>
+
+          {stepIndex < STEPS.length - 1 ? (
+            <button type="button" onClick={() => setStepIndex(i => Math.min(STEPS.length - 1, i + 1))}
+              className="inline-flex items-center gap-1 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-slate-950">
+              Next <ChevronRight size={14} />
+            </button>
+          ) : (
+            <div className="flex gap-2">
+              <button type="button" disabled={scanning} onClick={() => finishSetup(false)}
+                className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:text-text disabled:opacity-40">
+                Open Home
+              </button>
+              <button type="button" disabled={scanning} onClick={() => finishSetup(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-50">
+                {scanning ? <><Disc3 size={14} className="animate-spin" /> Scanning…</> : <><Check size={14} /> Open DAC &amp; Sync</>}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -816,26 +370,24 @@ export function useOnboarding() {
   useEffect(() => {
     const checkOnboarding = async () => {
       const completed = localStorage.getItem('lokal-onboarding-complete')
-      
       if (!completed) {
         try {
           const settings = await api.getSettings()
-          if (!settings?.music_folder) {
+          if (!settings?.music_folder && !settings?.dac_root_path) {
             setShowOnboarding(true)
           }
-        } catch (e) {
+        } catch {
           setShowOnboarding(true)
         }
       }
       setLoading(false)
     }
-
     checkOnboarding()
   }, [])
 
-  const completeOnboarding = () => {
-    setShowOnboarding(false)
+  return {
+    showOnboarding,
+    completeOnboarding: () => setShowOnboarding(false),
+    loading,
   }
-
-  return { showOnboarding, completeOnboarding, loading }
 }

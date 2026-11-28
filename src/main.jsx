@@ -7,16 +7,20 @@ import './index.css'
 import { applyTheme, THEMES } from './theme'
 import { startRendererStallMonitor } from './performanceStalls.mjs'
 
+// Apply safe dark-slate theme tokens synchronously before first paint so no
+// Tailwind rgb(var(--*-rgb)) utilities ever render broken/transparent.
+applyTheme(THEMES.dark.vars, 'dark')
+
 async function initTheme() {
   try {
     const settings = await window.electron?.getSettings() || {}
     const saved = settings.theme || 'dark'
     const customOverrides = settings.theme_overrides ? JSON.parse(settings.theme_overrides) : {}
     const baseVars = THEMES[saved]?.vars || THEMES.dark.vars
-    applyTheme({ ...baseVars, ...customOverrides })
+    applyTheme({ ...baseVars, ...customOverrides }, saved)
   } catch (e) {
     console.error('Failed to load theme:', e)
-    applyTheme(THEMES.dark.vars)
+    applyTheme(THEMES.dark.vars, 'dark')
   }
 }
 

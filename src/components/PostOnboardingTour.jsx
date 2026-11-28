@@ -40,8 +40,9 @@ export default function PostOnboardingTour() {
   const tourRef = useRef(null)
 
   useEffect(() => {
+    const lite = localStorage.getItem('lokal-lite-mode') !== '0'
     const shouldShowTour = localStorage.getItem('lokal-post-onboarding-tour-shown')
-    if (!shouldShowTour) {
+    if (!lite && !shouldShowTour) {
       const timer = setTimeout(() => {
         setIsOpen(true)
       }, 800)

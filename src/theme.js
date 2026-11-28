@@ -1,7 +1,32 @@
 import { syncAccentAppIcon } from './accentAppIcon'
 export const THEMES = {
   dark: {
-    name: 'Dark',
+    name: 'Dark (Slate)',
+    vars: {
+      '--bg': '#0f1115',
+      '--surface': '#15181e',
+      '--surface2': '#1c2028',
+      '--surface3': '#242934',
+      '--border': '#2e3440',
+      '--border2': '#3b4252',
+      '--text': '#eef1f6',
+      '--muted': '#9aa4b2',
+      '--muted2': '#6b7280',
+      '--accent': '#38bdf8',
+      '--accent-dim': '#0ea5e9',
+      '--red': '#f87171',
+      '--purple': '#a78bfa',
+      '--orange': '#fb923c',
+      '--text-scale': '1',
+      '--bg-image': 'none',
+      '--bg-overlay': '0',
+      '--bg-blur': '0px',
+      '--bg-size': 'cover',
+      '--bg-position': 'center',
+    }
+  },
+  neonLime: {
+    name: 'Classic Lime',
     vars: {
       '--bg': '#0a0a0a',
       '--surface': '#111111',
@@ -287,12 +312,16 @@ export function applyTheme(vars, themeName = '') {
   // with a light background is one, whoever applies it and with or without
   // its name.
   const light = isLightColor(vars['--bg']);
-  if (light != null) root.dataset.theme = light ? 'light' : (themeName && themeName !== 'light' ? themeName : 'dark');
-  else if (themeName) root.dataset.theme = themeName;
+  if (light != null) {
+    root.dataset.theme = light ? 'light' : (themeName && themeName !== 'light' ? themeName : 'dark');
+    root.style.colorScheme = light ? 'light' : 'dark';
+  } else if (themeName) {
+    root.dataset.theme = themeName;
+  }
   for (const [k, v] of Object.entries(vars)) {
+    if (typeof v !== 'string') continue;
     root.style.setProperty(k, v);
-    
-    if (v.startsWith('#')) {
+    if (/^#[0-9a-f]{6}$/i.test(v)) {
       root.style.setProperty(`${k}-rgb`, hexToRgbNumbers(v));
     }
   }

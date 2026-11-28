@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from 'react'
 import { readViewState, writeViewState } from '../statePersistence.mjs'
 import { usePanelWidths, usePanelWidth, PanelResizeHandle } from '../panelWidths.jsx'
 import { useNavigate, useLocation } from 'react-router-dom'
-import { Plus, Heart, LogIn, LogOut, PanelLeftClose, PanelLeftOpen, Sparkles, Import, MoreHorizontal, RefreshCw, ListMusic, Eye, EyeOff, Pin, PinOff, Search, X } from 'lucide-react'
+import { Plus, Heart, LogIn, LogOut, PanelLeftClose, PanelLeftOpen, Sparkles, Import, MoreHorizontal, RefreshCw, ListMusic, Eye, EyeOff, Pin, PinOff, Search, X, Zap } from 'lucide-react'
+import { useLiteMode, toggleLiteMode } from '../liteMode'
 import { useAppStore, usePlayerStore } from '../store/player'
 import { api, peekSettings } from '../api'
 import { SIDEBAR_ITEMS, sidebarNavOrder, splitSidebarNav } from '../sidebarNav'
@@ -145,7 +146,15 @@ export default function Sidebar() {
   const [showRecapBadge, setShowRecapBadge] = useState(false)
   const [sidebarNavValue, setSidebarNavValue] = useState(() => peekSettings()?.sidebar_nav || '')
   const [moreOpen, setMoreOpen] = useState(false)
-  const { visible: visibleNav, hidden: hiddenNav } = splitSidebarNav(sidebarNavOrder(sidebarNavValue))
+  const liteMode = useLiteMode()
+  const navSplit = splitSidebarNav(sidebarNavOrder(sidebarNavValue))
+  const LITE_CORE_PATHS = new Set(['/', '/library', '/dac', '/albums', '/artists', '/quality'])
+  const visibleNav = liteMode
+    ? navSplit.visible.filter(item => LITE_CORE_PATHS.has(item.path))
+    : navSplit.visible
+  const hiddenNav = liteMode
+    ? [...navSplit.visible.filter(item => !LITE_CORE_PATHS.has(item.path)), ...navSplit.hidden]
+    : navSplit.hidden
   
   const { user, openAuth, logout } = useAppStore()
   const hasLikedSongs = usePlayerStore(state => state.likedIds.size > 0)
@@ -476,7 +485,7 @@ export default function Sidebar() {
     <aside
       aria-label={t("Sidebar")}
       className={`${collapsed ? 'w-[4.5rem]' : freeform ? '' : 'w-56'} relative border-r border-border flex flex-col h-full pb-[var(--player-space,0px)] flex-shrink-0 overflow-hidden ${freeform ? '' : 'transition-[width] duration-200 ease-out'}`}
-      style={{ backgroundColor: 'rgba(var(--surface-rgb), 0.85)', backdropFilter: 'blur(12px)', ...(freeform && !collapsed ? { width: panelWidth } : {}) }}
+      style={{ backgroundColor: liteMode ? 'var(--surface)' : 'rgba(var(--surface-rgb), 0.85)', ...(liteMode ? {} : { backdropFilter: 'blur(12px)' }), ...(freeform && !collapsed ? { width: panelWidth } : {}) }}
     >
       {!collapsed && <PanelResizeHandle side="left" />}
       <div className={`${collapsed ? 'px-0' : 'px-5'} py-4 flex-shrink-0`}>
@@ -510,6 +519,7 @@ export default function Sidebar() {
         </div>
       </div>
 
+      {!liteMode && (
       <div className="px-3 mb-2 flex-shrink-0">
         {collapsed ? (
           user ? (
@@ -583,6 +593,7 @@ export default function Sidebar() {
           </button>
         )}
       </div>
+      )}
 
       <nav className="px-3 space-y-0.5 flex-shrink-0">
         {visibleNav.map(({ icon, label, path, tour }) => (
@@ -671,6 +682,18 @@ export default function Sidebar() {
             renderRow={pl => renderProviderRow(provider, accountId, hidden, pl)} />)}
       </div>
 
+      <div className="border-t border-border px-3 py-2 flex-shrink-0">
+        <button
+          type="button"
+          onClick={toggleLiteMode}
+          title={liteMode ? t('Lite UI active — click to switch to Full UI') : t('Full UI active — click to switch to lightweight Lite UI')}
+          aria-pressed={liteMode}
+          className={`w-full flex items-center gap-2 rounded-lg py-1.5 text-xs ${collapsed ? 'justify-center px-0' : 'px-2.5'} ${liteMode ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-elevated hover:text-white'}`}
+        >
+          <Zap size={13} className="flex-shrink-0" />
+          {!collapsed && <span className="truncate">{liteMode ? t('Lite UI: On') : t('Lite UI: Off')}</span>}
+        </button>
+      </div>
     </aside>
   )
 }

@@ -7,6 +7,7 @@
   "scripts": {
     "prebuild": "node scripts/check-electron-syntax.cjs",
     "test:electron-syntax": "node scripts/check-electron-syntax.cjs",
+    "test:dac-spotify": "node --test scripts/dac-manager.test.mjs scripts/spotify-oauth.test.mjs",
     "test:playlist-export": "node --test scripts/playlist-m3u-export.test.mjs",
     "test:automatic-backups": "node --test scripts/automatic-backups.test.mjs",
     "test:backup-recovery": "node --test scripts/backup-restore-paths.test.mjs scripts/backup-account-recovery.test.mjs scripts/backup-import-replaygain.test.mjs scripts/automatic-backups.test.mjs scripts/secret-settings.test.mjs scripts/link-discovery-account-startup.test.mjs scripts/link-lan-discovery.test.cjs",
@@ -57,8 +58,8 @@
     "test:installer": "node --test scripts/installer-assets.test.cjs"
   },
   "build": {
-    "appId": "com.lokal.music",
-    "productName": "Lokal",
+    "appId": "com.emefedez.lokal-dapper",
+    "productName": "LoKal-DAPper",
     "icon": "public/lokal-icon.ico",
     "files": [
       "dist/**/*",
@@ -98,8 +99,8 @@
     ],
     "publish": {
       "provider": "github",
-      "owner": "lokal-music",
-      "repo": "Desktop"
+      "owner": "Emefedez",
+      "repo": "LoKal-DAPper"
     },
     "directories": {
       "output": "release"

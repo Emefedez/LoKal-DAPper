@@ -41,7 +41,7 @@ function validViewValue(key, value) {
 }
 
 const STATIC_ROUTES = new Set([
-  '/', '/library', '/albums', '/artists', '/genres', '/stations',
+  '/', '/dac', '/library', '/albums', '/artists', '/genres', '/stations',
   '/videos', '/search', '/profile', '/quality', '/radio', '/recap',
   '/settings', '/cache-analysis',
 ])

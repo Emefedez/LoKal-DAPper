@@ -1,9 +1,10 @@
-import { Home, Library, BarChart2, Disc3, Tags, Radio, Users, Clapperboard, AudioWaveform } from 'lucide-react'
+import { Home, Library, BarChart2, Disc3, Tags, Radio, Users, Clapperboard, AudioWaveform, HardDrive } from 'lucide-react'
 
 export const HIDDEN_MARK = '|'
 export const REMOVED_PREFIX = '__removed__:'
 
 export const SIDEBAR_ITEMS = [
+  { icon: HardDrive, label: 'DAC / DAP', path: '/dac' },
   { icon: Home, label: 'Home', path: '/' },
   { icon: Library, label: 'Library', path: '/library', tour: 'library' },
   { icon: BarChart2, label: 'Recap', path: '/recap' },

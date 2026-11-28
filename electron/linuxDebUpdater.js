@@ -3,7 +3,7 @@ const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
 const { execFileSync, spawn } = require('node:child_process')
-const RELEASE_URL = 'https://api.github.com/repos/lokal-music/desktop/releases/tags/desktop'
+const RELEASE_URL = 'https://api.github.com/repos/Emefedez/LoKal-DAPper/releases/latest'
 const PACKAGE_NAME = 'lokal-music'
 function getInstalledDebVersion(execFile = execFileSync) {
   let version
@@ -60,7 +60,7 @@ function createLinuxDebUpdater(options = {}) {
   function assetFor(data, version) {
     const name = PACKAGE_NAME + '_' + version + '_' + packageArch() + '.deb'
     const asset = data.assets?.find(item => item.name === name)
-    if (!asset || !asset.browser_download_url?.startsWith('https://github.com/lokal-music/desktop/releases/download/')) {
+    if (!asset || !asset.browser_download_url?.startsWith('https://github.com/Emefedez/LoKal-DAPper/releases/download/')) {
       throw new Error('The stable release is missing the Linux package ' + name)
     }
     return asset
