@@ -500,6 +500,26 @@ function findFuzzyFolderMatches(existingFolders, targetName, { minScore = 0.78 }
  *  - Detects fuzzy author folder collisions (e.g. "Sweet Pain" & "sweet Pain"),
  *    multi-author tracks, and missing/ambiguous genres so the UI can ask the user!
  */
+function placementQualityScore(tr) {
+  const fp = String(tr.file_path || tr.filePath || tr.relativePath || '')
+  const ext = path.extname(fp).toLowerCase()
+  const lossless = Boolean(tr.lossless) || LOSSLESS_EXTS.has(ext)
+  const bitrateRaw = Number(tr.bitrate) || 0
+  const bitrate = bitrateRaw ? (bitrateRaw > 10000 ? Math.round(bitrateRaw / 1000) : Math.round(bitrateRaw)) : 0
+  const tier = tr.qualityTier || classifyQuality({
+    ext, lossless,
+    sampleRate: tr.sampleRate || tr.sample_rate,
+    bitsPerSample: tr.bitsPerSample || tr.bit_depth,
+    bitrate,
+  })
+  return qualityScore({
+    qualityTier: tier,
+    bitsPerSample: tr.bitsPerSample || tr.bit_depth || 0,
+    sampleRate: tr.sampleRate || tr.sample_rate || 0,
+    bitrate,
+  })
+}
+
 async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
   placementMode = 'author',
   useGenreFolders = false,
@@ -517,6 +537,40 @@ async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
     if (t.genre) existingGenres.add(t.genre)
   }
 
+  // Index every song already on the DAC so duplicates are skipped by default.
+  // Matches exact artist::title, or same title with an overlapping artist (tag, filename or folder).
+  const dacBest = new Map()
+  const dacByTitle = new Map()
+  for (const d of dacScan?.tracks || []) {
+    const titleKey = normalizeKey(d.title)
+    const artistKey = normalizeKey(primaryArtist(d.artist))
+    if (!titleKey) continue
+    const score = placementQualityScore(d)
+    const entry = { score, relativePath: d.relativePath, artistKey, pathKey: normalizeKey(d.relativePath) }
+    const k = `${artistKey}::${titleKey}`
+    const prev = dacBest.get(k)
+    if (!prev || score > prev.score) dacBest.set(k, entry)
+    if (!dacByTitle.has(titleKey)) dacByTitle.set(titleKey, [])
+    dacByTitle.get(titleKey).push(entry)
+  }
+  const findOnDac = (tr) => {
+    const titleKey = normalizeKey(tr.title)
+    if (!titleKey) return null
+    const wanted = [...new Set([normalizeKey(primaryArtist(tr.artist)), ...splitAuthors(tr.artist).map(normalizeKey)].filter(Boolean))]
+    for (const a of wanted) {
+      const hit = dacBest.get(`${a}::${titleKey}`)
+      if (hit) return hit
+    }
+    for (const e of dacByTitle.get(titleKey) || []) {
+      const unknown = !e.artistKey || e.artistKey === 'unknown artist'
+      if (unknown || !wanted.length) return e
+      for (const a of wanted) {
+        if (e.artistKey.includes(a) || a.includes(e.artistKey) || stringSimilarity(e.artistKey, a) >= 0.85 || (` ${e.pathKey} `).includes(` ${a} `)) return e
+      }
+    }
+    return null
+  }
+
   const items = []
   let needsUserChoiceCount = 0
   let bytesNeeded = 0
@@ -526,6 +580,12 @@ async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
     const isLocalFile = Boolean(sourcePath) && !/^(ghost|stream):\/\//.test(sourcePath)
     const itemKey = String(tr.id || tr.relativePath || `${tr.artist}::${tr.title}`)
     const ov = overrides[itemKey] || {}
+
+    const dacCopy = findOnDac(tr)
+    // Skip by default whenever the song is already on the DAC (explicit quality upgrades excepted).
+    const alreadyOnDac = Boolean(dacCopy) && !tr.isQualityUpgrade
+    const betterQualityLocal = alreadyOnDac && placementQualityScore(tr) > dacCopy.score
+    const effectiveSkip = ov.skip !== undefined ? Boolean(ov.skip) : alreadyOnDac
 
     const authors = splitAuthors(tr.artist)
     const primary = authors[0] || 'Unknown Artist'
@@ -593,9 +653,9 @@ async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
     if (isLocalFile && !size) {
       try { size = (await fsp.stat(sourcePath)).size } catch {}
     }
-    if (!ov.skip) bytesNeeded += size
+    if (!effectiveSkip) bytesNeeded += size
 
-    const needsReview = reasons.length > 0 && ov.authorFolder === undefined && ov.genreFolder === undefined
+    const needsReview = !effectiveSkip && reasons.length > 0 && ov.authorFolder === undefined && ov.genreFolder === undefined
     if (needsReview) needsUserChoiceCount += 1
 
     const targetDir = toPosix(path.dirname(targetRel))
@@ -622,7 +682,10 @@ async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
       isQualityUpgrade: Boolean(tr.isQualityUpgrade),
       reasons,
       needsReview,
-      skip: Boolean(ov.skip),
+      alreadyOnDac,
+      betterQualityLocal,
+      existingDacPath: dacCopy?.relativePath || null,
+      skip: effectiveSkip,
     })
   }
 

@@ -707,7 +707,9 @@ export default function DacManager() {
       const res = await api.dacT3SuggestPlacement({
         ...sel,
         existingFolders: smartPlan.existingFolders || [],
-        tracks: activeItems.map(it => ({
+        existingTracks: (scan?.tracks || []).slice(0, 500).map(t => `${t.artist} - ${t.title} [${t.folder}]`),
+        tracks: smartPlan.items.map(it => ({
+          onDac: Boolean(it.alreadyOnDac),
           itemKey: it.itemKey,
           title: it.title,
           artist: it.artist,
@@ -725,6 +727,11 @@ export default function DacManager() {
       const nextDrafts = { ...smartDraftPaths }
       let appliedCount = 0
       for (const [k, folder] of Object.entries(res.placements)) {
+        if (folder === '__SKIP__') {
+          nextOverrides[k] = { ...(nextOverrides[k] || {}), skip: true }
+          appliedCount += 1
+          continue
+        }
         nextOverrides[k] = { ...(nextOverrides[k] || {}), authorFolder: folder }
         nextDrafts[k] = folder
         appliedCount += 1
@@ -761,6 +768,7 @@ export default function DacManager() {
       const res = await api.dacT3SuggestPlacement({
         ...sel,
         existingFolders: existingFolders.sort((a, b) => a.localeCompare(b)),
+        existingTracks: scan.tracks.slice(0, 500).map(t => `${t.artist} - ${t.title} [${t.folder}]`),
         tracks: scan.tracks.slice(0, 80).map(tr => ({
           itemKey: tr.relativePath,
           title: tr.title,
@@ -781,7 +789,7 @@ export default function DacManager() {
       let unchanged = 0
       for (const tr of scan.tracks) {
         const suggested = res.placements[tr.relativePath]
-        if (suggested === undefined || suggested === tr.folder) {
+        if (suggested === undefined || suggested === '__SKIP__' || suggested === tr.folder) {
           unchanged += 1
           continue
         }
@@ -2748,6 +2756,12 @@ export default function DacManager() {
                             }`}>
                               {item.willCreateFolder ? 'New folder' : 'Existing folder'}
                             </span>
+                            {item.alreadyOnDac && (
+                              <span className="rounded-full border border-sky-400/40 bg-sky-400/10 px-1.5 py-px font-sans text-[9px] font-medium text-sky-300"
+                                title={item.existingDacPath || ''}>
+                                Already on DAC{item.betterQualityLocal ? ' (local is higher quality)' : ''}
+                              </span>
+                            )}
                             <span className="truncate text-muted">{item.targetRel}</span>
                           </div>
                         </div>

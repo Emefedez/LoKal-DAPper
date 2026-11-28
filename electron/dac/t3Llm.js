@@ -245,6 +245,7 @@ async function suggestPlacementWithT3({
   instanceId,
   model,
   existingFolders = [],
+  existingTracks = [],
   tracks = [],
   timeoutMs = 90000,
 } = {}) {
@@ -307,6 +308,7 @@ async function suggestPlacementWithT3({
       album: String(t.album || ''),
       genre: String(t.genre || ''),
       current: String(t.currentFolder || ''),
+      ...(t.onDac ? { onDac: true } : {}),
     }))
 
     const prompt = [
@@ -319,8 +321,11 @@ async function suggestPlacementWithT3({
       '3. If an existing artist folder already exists (even with different accents/casing like Ibán -> Iban), use that EXACT existing folder path.',
       '4. If multiple tracks share the same artist and belong inside a genre folder, you may place them in "<GenreFolder>/<Artist>" or directly in "<GenreFolder>" if singletons fit better.',
       '5. Never include the filename in the path — return ONLY the folder path (forward slashes, no leading/trailing slash).',
+      '6. Avoid duplicates: if a track is already on the DAP (same song by the same artist appears in "Songs already on DAP", or the track has "onDac": true), return the literal string "__SKIP__" for it instead of a folder. Never move a track into a folder that already contains the same song.',
       '',
       `Existing folders on DAP:\n${JSON.stringify(existingFolders, null, 2)}`,
+      '',
+      `Songs already on DAP (artist - title [folder]):\n${JSON.stringify((existingTracks || []).slice(0, 500).map(String), null, 0)}`,
       '',
       `Tracks to place:\n${JSON.stringify(compactTracks, null, 2)}`,
     ].join('\n')

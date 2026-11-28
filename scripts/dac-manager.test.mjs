@@ -796,3 +796,20 @@ test('planSmartSort leaves semicolon multi-artist and "Album - Artist" folders u
   const plan = planSmartSort(root, tracks, { tree }, { groupLooseMin: 2 })
   assert.equal(plan.operations.length, 0)
 })
+
+test('planSmartPlacement skips songs already on the DAC by default and lets overrides include them', async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'dac-dup-skip-'))
+  const dacScan = {
+    tree: { name: 'root', relativePath: '', children: [] },
+    tracks: [{ title: 'Sk8er Boi', artist: 'Avril Lavigne', relativePath: 'Rock/Avril Lavigne/03 - Sk8er Boi.flac', qualityTier: 'lossless', ext: '.flac' }],
+  }
+  const locals = [
+    { id: 'a', title: 'Sk8er Boi', artist: 'Avril Lavigne', file_path: '/tmp/a.mp3' },
+    { id: 'b', title: 'Complicated', artist: 'Avril Lavigne', file_path: '/tmp/b.mp3' },
+  ]
+  const plan = await planSmartPlacement(root, locals, dacScan, {})
+  assert.equal(plan.items.find(i => i.itemKey === 'a').skip, true)
+  assert.equal(plan.items.find(i => i.itemKey === 'b').skip, false)
+  const forced = await planSmartPlacement(root, locals, dacScan, { overrides: { a: { skip: false } } })
+  assert.equal(forced.items.find(i => i.itemKey === 'a').skip, false)
+})
