@@ -772,3 +772,27 @@ test('selectLocalLibraryForDacSync skips repeated and worse-quality tracks while
   assert.deepEqual(res.tracks.map(t => t.id).sort(), [2, 4])
   assert.equal(res.tracks.find(t => t.id === 2)?.replacesDacPath, 'Musica/B.mp3')
 })
+
+test('planSmartSort leaves semicolon multi-artist and "Album - Artist" folders untouched', () => {
+  const root = path.join(os.tmpdir(), 'dac-smart-sort-albums')
+  const mk = (folder, file, artist) => ({
+    id: `${folder}/${file}`, relativePath: `${folder}/${file}`, folder, fileName: file, artist, title: file,
+  })
+  const tracks = [
+    mk('Rap/Jaloner', '01 - La ley.flac', 'Jaloner; Dabeunotres'),
+    mk('Rap/Jaloner', '02 - Otra.flac', 'Jaloner; Dabeunotres'),
+    mk('Rap/The Eminem Show - Eminem', '01 - Curtains Up.flac', 'Eminem'),
+    mk('Rap/The Eminem Show - Eminem', '02 - White America.flac', 'Eminem'),
+    mk('Metal/DOOM (2016)', '01 - Rip.flac', 'Mick Gordon'),
+    mk('Metal/DOOM (2016)', '02 - BFG.flac', 'Mick Gordon'),
+  ]
+  const tree = { name: 'root', relativePath: '', children: [
+    { name: 'Rap', relativePath: 'Rap', children: [
+      { name: 'Jaloner', relativePath: 'Rap/Jaloner', children: [] },
+      { name: 'The Eminem Show - Eminem', relativePath: 'Rap/The Eminem Show - Eminem', children: [] },
+    ] },
+    { name: 'Metal', relativePath: 'Metal', children: [{ name: 'DOOM (2016)', relativePath: 'Metal/DOOM (2016)', children: [] }] },
+  ] }
+  const plan = planSmartSort(root, tracks, { tree }, { groupLooseMin: 2 })
+  assert.equal(plan.operations.length, 0)
+})

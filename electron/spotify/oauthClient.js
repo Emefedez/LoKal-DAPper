@@ -323,12 +323,33 @@ async function fetchPlaylistEmbedFallback(cleanId, { fetchImpl = fetch } = {}) {
       duration: Number(row?.duration) > 0 ? Number(row.duration) / 1000 : 0,
       isrc: null,
       explicit: Boolean(row?.isExplicit),
-      artwork: entity?.visualIdentity?.image?.[0]?.url || '',
+      // Never reuse the playlist cover for tracks; per-track art is resolved below via oEmbed.
+      artwork: String(row?.coverArt?.extractedColors ? '' : (row?.coverArt?.sources?.[0]?.url || row?.albumArt || '')),
       spotifyUrl: idMatch ? `https://open.spotify.com/track/${idMatch[1]}` : '',
       addedAt: null,
     })
   }
-  return tracks.length ? { playlistId: cleanId, tracks, total: tracks.length } : null
+  if (!tracks.length) return null
+  await enrichTrackArtwork(tracks, { fetchImpl })
+  return { playlistId: cleanId, tracks, total: tracks.length }
+}
+
+/** Fill missing per-track cover art through Spotify's public oEmbed endpoint (no auth needed). */
+async function enrichTrackArtwork(tracks, { fetchImpl = fetch, concurrency = 8, max = 300 } = {}) {
+  const todo = tracks.filter(t => !t.artwork && /^spotify:track:/.test(t.uri || '')).slice(0, max)
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < todo.length) {
+      const t = todo[cursor++]
+      try {
+        const res = await fetchImpl(`https://open.spotify.com/oembed?url=${encodeURIComponent(t.uri)}`, { headers: { Accept: 'application/json' } })
+        if (!res.ok) continue
+        const json = await res.json()
+        if (json?.thumbnail_url) t.artwork = json.thumbnail_url
+      } catch {}
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, todo.length) }, worker))
 }
 
 async function fetchPlaylistPages(initialUrl, accessToken, { maxTracks = 5000, fetchImpl = fetch } = {}) {
@@ -345,7 +366,9 @@ async function fetchPlaylistPages(initialUrl, accessToken, { maxTracks = 5000, f
     }
     nextUrl = page?.next || null
   }
-  return { tracks: tracks.slice(0, maxTracks), total: total ?? tracks.length }
+  const sliced = tracks.slice(0, maxTracks)
+  await enrichTrackArtwork(sliced, { fetchImpl: fetchImpl === fetch ? fetch : null }).catch(() => {})
+  return { tracks: sliced, total: total ?? tracks.length }
 }
 
 async function fetchPlaylistTracks(accessToken, playlistId, { maxTracks = 5000, fetchImpl = fetch } = {}) {

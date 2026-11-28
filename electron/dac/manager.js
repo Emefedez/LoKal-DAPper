@@ -76,7 +76,7 @@ function normalizeKey(value) {
 }
 
 function primaryArtist(artist) {
-  return String(artist || '').split(/,|\s+(?:feat\.|ft\.|&|x|and)\s+/i)[0].trim()
+  return String(artist || '').split(/[,;]|\s+(?:feat\.|ft\.|&|x|and)\s+/i)[0].trim()
 }
 
 /**
@@ -1012,6 +1012,29 @@ function planSmartSort(rootPath, tracks = [], dacScan = null, { groupLooseMin = 
   const existingFoldersLower = new Set(existingFolders.map(f => f.toLowerCase()))
   const list = Array.isArray(tracks) ? tracks : []
 
+  // Distinct primary artists per folder: a nested folder with a single artist is a dedicated
+  // artist/album folder (e.g. "Metal/DOOM (2016)", "Rap/The Eminem Show - Eminem").
+  const folderArtists = new Map()
+  for (const tr of list) {
+    const k = normalizeKey(primaryArtist(tr.artist))
+    if (!k || k === 'unknown artist') continue
+    const f = toPosix(tr.folder || '')
+    if (!folderArtists.has(f)) folderArtists.set(f, new Set())
+    folderArtists.get(f).add(k)
+  }
+  const belongsToFolder = (folder, artist, normArtist) => {
+    if (!folder) return false
+    const baseFolder = folder.split('/').pop()
+    if (stringSimilarity(baseFolder, artist) >= 0.82) return true
+    const normBase = normalizeKey(baseFolder)
+    if (normArtist && (` ${normBase} `).includes(` ${normArtist} `)) return true // "Album - Artist"
+    for (const a of splitAuthors(artist)) {
+      const k = normalizeKey(a)
+      if (k && (` ${normBase} `).includes(` ${k} `)) return true
+    }
+    return folder.includes('/') && (folderArtists.get(folder)?.size || 0) === 1
+  }
+
   // Count how many tracks in each folder share the same normalized primary artist
   // (excluding tracks already sitting inside a folder named after that artist).
   const looseCounts = new Map() // `${folder}::${normArtist}` -> count
@@ -1020,8 +1043,7 @@ function planSmartSort(rootPath, tracks = [], dacScan = null, { groupLooseMin = 
     const normArtist = normalizeKey(artist)
     if (!normArtist || normArtist === 'unknown artist') continue
     const folder = toPosix(tr.folder || '')
-    const baseFolder = folder ? folder.split('/').pop() : ''
-    if (baseFolder && stringSimilarity(baseFolder, artist) >= 0.82) continue
+    if (belongsToFolder(folder, artist, normArtist)) continue
     const key = `${folder}::${normArtist}`
     looseCounts.set(key, (looseCounts.get(key) || 0) + 1)
   }
@@ -1044,7 +1066,7 @@ function planSmartSort(rootPath, tracks = [], dacScan = null, { groupLooseMin = 
     }
 
     // Already inside a folder matching its own artist -> leave untouched
-    if (baseFolder && stringSimilarity(baseFolder, artist) >= 0.82) {
+    if (belongsToFolder(folder, artist, normArtist)) {
       unchanged += 1
       continue
     }

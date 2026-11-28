@@ -272,22 +272,24 @@ async function suggestPlacementWithT3({
     let projectId = (shell?.projects || []).find(p => p.workspaceRoot === SCRATCH_WORKSPACE)?.id
     if (!projectId) {
       projectId = `proj_${crypto.randomUUID()}`
-      await client.rpc('orchestration.dispatchCommand', {
+      // Protocol v2: project mutations use the dedicated `projects.mutate` RPC.
+      await client.rpc('projects.mutate', {
         type: 'project.create',
         commandId: `cmd_${crypto.randomUUID()}`,
         projectId,
         title: 'LoKal-DAPper Sorter',
         workspaceRoot: SCRATCH_WORKSPACE,
-        defaultModelSelection: { provider: driver, instanceId: instanceId || driver, model },
-        createdAt: new Date().toISOString(),
+        createWorkspaceRootIfMissing: true,
       }, 15000)
     }
 
     threadId = `thr_${crypto.randomUUID()}`
-    const modelSelection = { provider: driver, instanceId: instanceId || driver, model }
+    const modelSelection = { instanceId: instanceId || driver, model }
     await client.rpc('orchestration.dispatchCommand', {
       type: 'thread.create',
       commandId: `cmd_${crypto.randomUUID()}`,
+      createdBy: 'user',
+      creationSource: 'web',
       threadId,
       projectId,
       title: 'DAC Folder Placement',
@@ -296,7 +298,6 @@ async function suggestPlacementWithT3({
       runtimeMode: 'approval-required',
       branch: null,
       worktreePath: null,
-      createdAt: new Date().toISOString(),
     }, 15000)
 
     const compactTracks = tracks.slice(0, 80).map(t => ({
@@ -327,7 +328,6 @@ async function suggestPlacementWithT3({
     const assistantText = await new Promise((resolve, reject) => {
       let settled = false
       let latestAssistant = ''
-      let sawRunning = false
       const timer = setTimeout(() => {
         if (settled) return
         settled = true
@@ -345,66 +345,38 @@ async function suggestPlacementWithT3({
         else resolve(text)
       }
 
-      const inspectThread = (thread) => {
-        if (!thread) return
-        const msgs = Array.isArray(thread.messages) ? thread.messages : []
-        const assistants = msgs.filter(m => m.role === 'assistant' && String(m.text || '').trim())
-        if (assistants.length) {
-          latestAssistant = String(assistants[assistants.length - 1].text || '')
+      // Protocol v2 payloads vary by event; walk any object graph for assistant messages and failed runs.
+      const scan = (node, depth = 0) => {
+        if (!node || typeof node !== 'object' || depth > 8) return
+        if (Array.isArray(node)) { for (const n of node) scan(n, depth + 1); return }
+        if (node.role === 'assistant' && typeof node.text === 'string' && node.text.trim()) {
+          latestAssistant = node.text
+          if (node.streaming === false) { finish(null, latestAssistant); return }
         }
-        const status = thread.session?.status
-        if (status === 'running' || status === 'starting') sawRunning = true
-        const lastAssistant = assistants[assistants.length - 1]
-        if (lastAssistant && lastAssistant.streaming === false && latestAssistant) {
-          finish(null, latestAssistant)
+        if (typeof node.status === 'string' && /^(failed|errored|error)$/i.test(node.status) && node.threadId === threadId && node.id) {
+          const why = node.failure?.message || node.error?.message || node.error || node.lastError || 'T3Code model turn failed.'
+          finish(new Error(typeof why === 'string' ? why : JSON.stringify(why)))
           return
         }
-        if (sawRunning && status === 'error') {
-          finish(new Error(thread.session?.lastError || 'T3Code model turn failed.'))
-          return
-        }
-        if (sawRunning && (status === 'ready' || status === 'idle' || status === 'stopped') && latestAssistant) {
-          finish(null, latestAssistant)
-        }
+        for (const v of Object.values(node)) scan(v, depth + 1)
       }
 
       const stop = client.stream('orchestration.subscribeThread', { threadId }, (item) => {
-        if (item.kind === 'snapshot') {
-          inspectThread(item.snapshot?.thread || item.snapshot)
-        } else if (item.kind === 'event' || item.event || item.thread) {
-          // Re-check thread state on domain updates
-          if (item.thread) inspectThread(item.thread)
-          const ev = item.event || item
-          if (ev.type === 'thread.message-sent' && ev.payload?.role === 'assistant' && ev.payload?.text) {
-            latestAssistant = String(ev.payload.text)
-            if (ev.payload.streaming === false) finish(null, latestAssistant)
-          }
-          if (ev.type === 'thread.turn-diff-completed' || ev.type === 'thread.session-set') {
-            const st = ev.payload?.session?.status
-            if (st === 'running' || st === 'starting') sawRunning = true
-            if (sawRunning && st === 'error') finish(new Error(ev.payload?.session?.lastError || 'T3Code turn failed'))
-            if (sawRunning && (st === 'ready' || st === 'idle') && latestAssistant) finish(null, latestAssistant)
-          }
-        }
+        if (item.kind === 'snapshot') scan(item.projection?.messages)
+        else if (item.kind === 'event') scan(item.event)
       }, err => finish(err))
 
       client.rpc('orchestration.dispatchCommand', {
-        type: 'thread.turn.start',
+        type: 'message.dispatch',
         commandId: `cmd_${crypto.randomUUID()}`,
+        createdBy: 'user',
+        creationSource: 'web',
         threadId,
-        message: {
-          messageId: `msg_${crypto.randomUUID()}`,
-          role: 'user',
-          text: prompt,
-          attachments: [],
-        },
-        provider: driver,
+        messageId: `msg_${crypto.randomUUID()}`,
+        text: prompt,
+        attachments: [],
         modelSelection,
-        model,
-        assistantDeliveryMode: 'buffered',
-        runtimeMode: 'approval-required',
-        interactionMode: 'default',
-        createdAt: new Date().toISOString(),
+        dispatchMode: { type: 'start_immediately' },
       }, 20000).catch(err => finish(err))
     })
 

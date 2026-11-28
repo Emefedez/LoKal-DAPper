@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
-  Check, ChevronRight, Copy, Disc, Download, ExternalLink, FileDown, Folder, FolderPlus,
+  Check, ChevronDown, ChevronRight, Copy, Disc, Download, ExternalLink, FileDown, Folder, FolderPlus,
   HardDrive, Heart, LayoutGrid, List, ListMusic, Loader2, PanelLeft, Pencil, Play,
   RefreshCw, Search, ShieldCheck, Sparkles, Trash2, Upload, Wand2, X,
 } from 'lucide-react'
@@ -177,6 +177,70 @@ function FolderTreeItem({ node, artworks, depth = 0, activeFolder, onSelect, onR
   )
 }
 
+function T3ModelPicker({ providers, value, onChange, loading, compact = false }) {
+  const [open, setOpen] = useState(false)
+  const [q, setQ] = useState('')
+  const rootRef = useRef(null)
+  useEffect(() => {
+    if (!open) return undefined
+    const onDown = e => { if (rootRef.current && !rootRef.current.contains(e.target)) setOpen(false) }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [open])
+  const [drv, inst, ...rest] = String(value || '').split('::')
+  const slug = rest.join('::')
+  const current = providers.flatMap(p => p.models.map(m => ({ p, m }))).find(({ p, m }) => p.driver === drv && p.instanceId === inst && m.slug === slug)
+  const needle = q.trim().toLowerCase()
+  const groups = providers.map(p => ({
+    p,
+    models: p.models.filter(m => !needle || `${m.name} ${m.slug} ${p.label} ${p.driver}`.toLowerCase().includes(needle)),
+  })).filter(g => g.models.length)
+  const total = groups.reduce((n, g) => n + g.models.length, 0)
+  return (
+    <div ref={rootRef} className={`relative ${compact ? 'max-w-[260px]' : 'max-w-[320px]'} flex-1`}>
+      <button type="button" onClick={() => setOpen(v => !v)}
+        className="flex w-full items-center gap-2 rounded-lg border border-border/70 bg-base px-2.5 py-1.5 text-left text-xs text-text hover:border-accent/50">
+        <Search size={12} className="shrink-0 text-muted" />
+        <span className="min-w-0 flex-1 truncate">
+          {current ? current.m.name : (loading ? 'Loading models…' : 'Choose model…')}
+        </span>
+        {current && <span className="shrink-0 rounded bg-white/10 px-1 py-px text-[9px] text-muted">{current.p.label}</span>}
+        <ChevronDown size={12} className="shrink-0 text-muted" />
+      </button>
+      {open && (
+        <div className="absolute left-0 z-50 mt-1 w-[360px] max-w-[90vw] rounded-xl border border-border bg-surface shadow-2xl">
+          <div className="flex items-center gap-2 border-b border-border/60 px-3 py-2">
+            <Search size={14} className="shrink-0 text-accent" />
+            <input autoFocus value={q} onChange={e => setQ(e.target.value)}
+              onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') setOpen(false) }}
+              placeholder={`Search ${providers.reduce((n, p) => n + p.models.length, 0)} models…`}
+              className="min-w-0 flex-1 bg-transparent text-xs text-text outline-none placeholder:text-muted" />
+            {q && <button type="button" onClick={() => setQ('')} className="text-muted hover:text-text"><X size={12} /></button>}
+          </div>
+          <div className="max-h-72 overflow-y-auto p-1.5">
+            {!total && <p className="px-3 py-4 text-center text-[11px] text-muted">No models match “{q}”.</p>}
+            {groups.map(({ p, models }) => (
+              <div key={`${p.driver}:${p.instanceId}`} className="mb-1">
+                <div className="px-2 pb-0.5 pt-1.5 text-[10px] font-display uppercase tracking-wider text-muted">{p.label} · {models.length}</div>
+                {models.map(m => {
+                  const key = `${p.driver}::${p.instanceId}::${m.slug}`
+                  return (
+                    <button key={key} type="button" onClick={() => { onChange(key); setOpen(false); setQ('') }}
+                      className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs ${key === value ? 'bg-accent/15 text-accent' : 'text-text hover:bg-white/[0.06]'}`}>
+                      <span className="truncate">{m.name}</span>
+                      {key === value && <Check size={12} className="shrink-0" />}
+                    </button>
+                  )
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function findTreeNode(node, relPath) {
   if (!node) return null
   if (!relPath) return node
@@ -254,6 +318,7 @@ export default function DacManager() {
   const [smartSortPlan, setSmartSortPlan] = useState(null)
   const [smartSortDisabled, setSmartSortDisabled] = useState(() => new Set())
   const [smartSortTargets, setSmartSortTargets] = useState({})
+  const [smartSortCollapsed, setSmartSortCollapsed] = useState(() => new Set())
   const [reorgBusy, setReorgBusy] = useState(false)
 
   // Spotify OAuth PKCE & Sync state
@@ -920,6 +985,16 @@ export default function DacManager() {
     setSmartSortDisabled(new Set())
     setSmartSortTargets({})
   }
+
+  const smartSortGroups = useMemo(() => {
+    const map = new Map()
+    for (const op of smartSortPlan?.operations || []) {
+      const folder = smartSortTargets[op.relativeFrom] !== undefined ? smartSortTargets[op.relativeFrom] : (op.targetFolder || '')
+      if (!map.has(folder)) map.set(folder, [])
+      map.get(folder).push(op)
+    }
+    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([folder, ops]) => ({ folder, ops }))
+  }, [smartSortPlan, smartSortTargets])
 
   const executeSmartSort = async () => {
     if (!smartSortPlan?.operations?.length) return
@@ -1811,25 +1886,8 @@ export default function DacManager() {
                 <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-3">
                   <Sparkles size={13} className="text-accent shrink-0" />
                   <span className="text-[11px] font-medium text-text">AI Review (T3Code):</span>
-                  <select
-                    value={t3ModelKey}
-                    onChange={e => {
-                      setT3ModelKey(e.target.value)
-                      try { localStorage.setItem(T3_MODEL_STORAGE_KEY, e.target.value) } catch {}
-                    }}
-                    className="max-w-[260px] flex-1 rounded-lg border border-border/70 bg-base px-2.5 py-1.5 text-xs text-text outline-none focus:border-accent"
-                  >
-                    {!t3Providers.length && <option value="">{t3LoadingModels ? 'Loading T3Code models…' : 'No T3Code models loaded'}</option>}
-                    {t3Providers.map(prov => (
-                      <optgroup key={`${prov.driver}:${prov.instanceId}`} label={`${prov.label} (${prov.driver})`}>
-                        {prov.models.map(m => (
-                          <option key={`${prov.driver}::${prov.instanceId}::${m.slug}`} value={`${prov.driver}::${prov.instanceId}::${m.slug}`}>
-                            {m.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))}
-                  </select>
+                  <T3ModelPicker providers={t3Providers} value={t3ModelKey} loading={t3LoadingModels} 
+                    onChange={key => { setT3ModelKey(key); try { localStorage.setItem(T3_MODEL_STORAGE_KEY, key) } catch {} }} />
                   <button type="button" onClick={refreshT3Models} disabled={t3LoadingModels} title="Refresh T3Code models"
                     className="rounded-lg border border-border/60 bg-elevated/50 p-1.5 text-muted hover:text-text disabled:opacity-40">
                     <RefreshCw size={12} className={t3LoadingModels ? 'animate-spin' : ''} />
@@ -1861,52 +1919,78 @@ export default function DacManager() {
                   {smartSortPlan.operations.length === 0 ? (
                     <p className="py-6 text-center text-xs text-muted">Everything on this DAC is already sorted cleanly.</p>
                   ) : (
-                    <div className="max-h-96 overflow-y-auto divide-y divide-border/35 rounded-xl border border-border/60 bg-base">
-                      {smartSortPlan.operations.map(op => {
-                        const disabled = smartSortDisabled.has(op.relativeFrom)
-                        const folderVal = smartSortTargets[op.relativeFrom] !== undefined ? smartSortTargets[op.relativeFrom] : op.targetFolder
-                        const existingList = smartSortPlan.existingFolders || []
-                        const exactExisting = existingList.includes(folderVal)
+                    <div className="max-h-[32rem] overflow-y-auto space-y-2 rounded-xl border border-border/60 bg-base p-2">
+                      {smartSortGroups.map(group => {
+                        const selectedCount = group.ops.filter(op => !smartSortDisabled.has(op.relativeFrom)).length
+                        const allOn = selectedCount === group.ops.length
+                        const collapsed = smartSortCollapsed.has(group.folder)
                         return (
-                          <div key={op.relativeFrom} className={`flex flex-wrap items-center justify-between gap-2.5 p-3 text-xs ${disabled ? 'opacity-45' : ''}`}>
-                            <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                              <input type="checkbox" className="selection-checkbox mt-0.5 h-3.5 w-3.5 shrink-0"
-                                checked={!disabled}
+                          <section key={group.folder || '__root__'} className="rounded-xl border border-border/50 bg-surface/50 overflow-hidden">
+                            <div className="flex items-center gap-2.5 bg-elevated/45 px-3 py-2 text-xs">
+                              <input type="checkbox" className="selection-checkbox h-3.5 w-3.5 shrink-0"
+                                ref={el => { if (el) el.indeterminate = selectedCount > 0 && !allOn }}
+                                checked={allOn}
+                                title={allOn ? 'Deselect this whole group' : 'Select this whole group'}
                                 onChange={() => setSmartSortDisabled(prev => {
                                   const next = new Set(prev)
-                                  if (next.has(op.relativeFrom)) next.delete(op.relativeFrom)
-                                  else next.add(op.relativeFrom)
+                                  group.ops.forEach(op => { if (allOn) next.add(op.relativeFrom); else next.delete(op.relativeFrom) })
                                   return next
                                 })} />
-                              <div className="min-w-0">
-                                <div className="truncate font-mono text-[11px] text-muted">{op.relativeFrom}</div>
-                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                                  <span className={`rounded-full border px-1.5 py-px text-[9px] font-medium ${
-                                    op.willCreateFolder && !exactExisting
-                                      ? 'border-amber-400/40 bg-amber-400/10 text-amber-300'
-                                      : 'border-emerald-400/40 bg-emerald-400/10 text-emerald-300'
-                                  }`}>
-                                    {op.reason}
-                                  </span>
-                                  <span className="truncate font-mono text-[11px] text-emerald-300">→ {folderVal ? `${folderVal}/${op.fileName}` : op.fileName}</span>
-                                </div>
+                              <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                                onClick={() => setSmartSortCollapsed(prev => {
+                                  const next = new Set(prev)
+                                  if (next.has(group.folder)) next.delete(group.folder); else next.add(group.folder)
+                                  return next
+                                })}>
+                                <span className="w-3 text-muted">{collapsed ? '▸' : '▾'}</span>
+                                <Folder size={13} className="shrink-0 text-accent" />
+                                <span className="truncate font-medium text-white">{group.folder || '(DAC Root)'}</span>
+                                <span className="shrink-0 tabular-nums text-muted">{selectedCount}/{group.ops.length} track(s)</span>
+                              </button>
+                            </div>
+                            {!collapsed && (
+                              <div className="divide-y divide-border/35">
+                                {group.ops.map(op => {
+                                  const disabled = smartSortDisabled.has(op.relativeFrom)
+                                  const folderVal = smartSortTargets[op.relativeFrom] !== undefined ? smartSortTargets[op.relativeFrom] : op.targetFolder
+                                  const existingList = smartSortPlan.existingFolders || []
+                                  const exactExisting = existingList.includes(folderVal)
+                                  return (
+                                    <div key={op.relativeFrom} className={`flex flex-wrap items-center justify-between gap-2.5 p-2.5 pl-8 text-xs ${disabled ? 'opacity-45' : ''}`}>
+                                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                        <input type="checkbox" className="selection-checkbox mt-0.5 h-3.5 w-3.5 shrink-0"
+                                          checked={!disabled}
+                                          onChange={() => setSmartSortDisabled(prev => {
+                                            const next = new Set(prev)
+                                            if (next.has(op.relativeFrom)) next.delete(op.relativeFrom)
+                                            else next.add(op.relativeFrom)
+                                            return next
+                                          })} />
+                                        <div className="min-w-0">
+                                          <div className="truncate font-mono text-[11px] text-muted">{op.relativeFrom}</div>
+                                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                                            <span className={`rounded-full border px-1.5 py-px text-[9px] font-medium ${
+                                              op.willCreateFolder && !exactExisting
+                                                ? 'border-amber-400/40 bg-amber-400/10 text-amber-300'
+                                                : 'border-emerald-400/40 bg-emerald-400/10 text-emerald-300'
+                                            }`}>{op.reason}</span>
+                                            <span className="truncate font-mono text-[11px] text-emerald-300">→ {folderVal ? `${folderVal}/${op.fileName}` : op.fileName}</span>
+                                          </div>
+                                        </div>
+                                      </div>
+                                      <select
+                                        value={exactExisting ? folderVal : '__custom__'}
+                                        onChange={e => { if (e.target.value !== '__custom__') setSmartSortTargets(prev => ({ ...prev, [op.relativeFrom]: e.target.value })) }}
+                                        className="max-w-[200px] rounded-md border border-border/60 bg-elevated px-2 py-1 text-[11px] text-text outline-none focus:border-accent">
+                                        <option value="__custom__">Target: {folderVal || '(Root)'}</option>
+                                        {existingList.map(f => <option key={f} value={f}>{f}</option>)}
+                                      </select>
+                                    </div>
+                                  )
+                                })}
                               </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <select
-                                value={exactExisting ? folderVal : '__custom__'}
-                                onChange={e => {
-                                  if (e.target.value !== '__custom__') {
-                                    setSmartSortTargets(prev => ({ ...prev, [op.relativeFrom]: e.target.value }))
-                                  }
-                                }}
-                                className="max-w-[200px] rounded-md border border-border/60 bg-elevated px-2 py-1 text-[11px] text-text outline-none focus:border-accent"
-                              >
-                                <option value="__custom__">Target: {folderVal || '(Root)'}</option>
-                                {existingList.map(f => <option key={f} value={f}>{f}</option>)}
-                              </select>
-                            </div>
-                          </div>
+                            )}
+                          </section>
                         )
                       })}
                     </div>
@@ -2607,25 +2691,8 @@ export default function DacManager() {
               <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border/60 bg-elevated/40 px-3 py-2">
                 <Sparkles size={13} className="text-accent shrink-0" />
                 <span className="text-[11px] font-medium text-text">T3Code AI:</span>
-                <select
-                  value={t3ModelKey}
-                  onChange={e => {
-                    setT3ModelKey(e.target.value)
-                    try { localStorage.setItem(T3_MODEL_STORAGE_KEY, e.target.value) } catch {}
-                  }}
-                  className="max-w-[240px] flex-1 rounded-md border border-border/60 bg-base px-2 py-1 text-[11px] text-text outline-none focus:border-accent"
-                >
-                  {!t3Providers.length && <option value="">{t3LoadingModels ? 'Loading T3Code models…' : 'T3Code models unavailable'}</option>}
-                  {t3Providers.map(prov => (
-                    <optgroup key={`${prov.driver}:${prov.instanceId}`} label={`${prov.label} (${prov.driver})`}>
-                      {prov.models.map(m => (
-                        <option key={`${prov.driver}::${prov.instanceId}::${m.slug}`} value={`${prov.driver}::${prov.instanceId}::${m.slug}`}>
-                          {m.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
+                <T3ModelPicker providers={t3Providers} value={t3ModelKey} loading={t3LoadingModels} compact
+                  onChange={key => { setT3ModelKey(key); try { localStorage.setItem(T3_MODEL_STORAGE_KEY, key) } catch {} }} />
                 <button type="button" onClick={refreshT3Models} disabled={t3LoadingModels} title="Refresh T3Code models"
                   className="rounded-md border border-border/60 bg-surface p-1 text-muted hover:text-text disabled:opacity-40">
                   <RefreshCw size={11} className={t3LoadingModels ? 'animate-spin' : ''} />
