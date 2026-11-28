@@ -259,7 +259,7 @@ export async function downloadMissingCollectionTracks(tracks, options = {}) {
 }
 
 /** Provider playlist rows are metadata, not persisted imported-ghost IDs. */
-export async function downloadMissingProviderTracks(tracks, { client = api, save = saveToLibrary, onProgress, isCurrent = () => true, concurrency = 3 } = {}) {
+export async function downloadMissingProviderTracks(tracks, { client = api, save = saveToLibrary, onProgress, onUnresolved, isCurrent = () => true, concurrency = 3 } = {}) {
   isCurrent = downloadBatchCurrent(isCurrent)
   const unique = [...new Map((Array.isArray(tracks) ? tracks : []).filter(track => track?.title)
     .map(track => [track.spotifyUri || track.videoId || songKey(track), track])).values()]
@@ -276,7 +276,7 @@ export async function downloadMissingProviderTracks(tracks, { client = api, save
         sources, isCurrent, prepareStreams: false, preserveMatchMetadata: true,
       })
       if (!isCurrent()) return
-      if (!found) { result.notFound++; return }
+      if (!found) { result.notFound++; onUnresolved?.(candidate); return }
       if (!isGhostTrack(found) && !found.missing) { result.existing++; return }
       const response = await save(found, {
         isCurrent, expectedDuration: candidate.duration,
@@ -284,9 +284,9 @@ export async function downloadMissingProviderTracks(tracks, { client = api, save
       })
       if (response?.cancelled) return
       if (response?.alreadyInLibrary) result.existing++
-      else if (response?.error) result.failed++
+      else if (response?.error) { result.failed++; onUnresolved?.(candidate) }
       else result.started++
-    } catch { result.failed++ }
+    } catch { result.failed++; onUnresolved?.(candidate) }
     finally {
       done++
       if (isCurrent()) onProgress?.(`Finding and queuing songs… ${done}/${unique.length}`, { completed: done, total: unique.length, percent: Math.floor(done / unique.length * 100) })

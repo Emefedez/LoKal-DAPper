@@ -16,6 +16,11 @@ import { playOnline } from '../onlineActions'
 
 const PAGE_SIZE = 100
 const T3_MODEL_STORAGE_KEY = 'lokal-dac-t3-model'
+const NOT_FOUND_STORAGE_KEY = 'lokal-dac-not-found'
+
+function readNotFound() {
+  try { return new Set(JSON.parse(localStorage.getItem(NOT_FOUND_STORAGE_KEY) || '[]')) } catch { return new Set() }
+}
 
 function readSavedT3Model() {
   try { return localStorage.getItem(T3_MODEL_STORAGE_KEY) || '' } catch { return '' }
@@ -341,6 +346,8 @@ export default function DacManager() {
   const [spSelectedIds, setSpSelectedIds] = useState(() => new Set())
   const [spPage, setSpPage] = useState(0)
   const [spDownloading, setSpDownloading] = useState(false)
+  // Spotify track ids Lokal could not find on any playback source: tinted red so they can be added by hand.
+  const [spNotFound, setSpNotFound] = useState(readNotFound)
   const [downloadingIds, setDownloadingIds] = useState(() => new Set())
   const spDownloadingRef = useRef(false)
   const spTracksRef = useRef(spTracks)
@@ -384,10 +391,21 @@ export default function DacManager() {
         : `Finding ${list.length} songs to download…`
     )
     try {
+      const unresolvedKeys = new Set()
+      const keyOf = t => t.spotifyUri || `${t.title}::${t.artist}`
       const result = await downloadMissingProviderTracks(list.map(toProviderCandidate), {
         onProgress: (message, progress) => toast.update(message, progress),
+        onUnresolved: cand => unresolvedKeys.add(keyOf(cand)),
       })
-      toast.close(ghostDownloadMessage(result))
+      const failedIds = list.filter(t => unresolvedKeys.has(keyOf(toProviderCandidate(t)))).map(t => t.id)
+      setSpNotFound(prev => {
+        const next = new Set(prev)
+        ids.forEach(id => next.delete(id))
+        failedIds.forEach(id => next.add(id))
+        try { localStorage.setItem(NOT_FOUND_STORAGE_KEY, JSON.stringify([...next].slice(-2000))) } catch {}
+        return next
+      })
+      toast.close(ghostDownloadMessage(result) + (failedIds.length ? ` — ${failedIds.length} marked red to add manually` : ''))
       useDownloads.getState().load?.()
     } catch (err) {
       toast.close(err?.message || 'Could not download the missing songs.')
@@ -2407,7 +2425,8 @@ export default function DacManager() {
                           return (
                             <tr key={tr.id}
                               onDoubleClick={() => void playSpotifyTrack(tr)}
-                              className="group hover:bg-white/[0.04] transition-colors">
+                              className={`group transition-colors ${spNotFound.has(tr.id) && tr.matchStatus === 'missing' ? 'bg-red-500/10 hover:bg-red-500/15 shadow-[inset_3px_0_0_rgba(248,113,113,0.7)]' : 'hover:bg-white/[0.04]'}`}
+                              title={spNotFound.has(tr.id) && tr.matchStatus === 'missing' ? 'Not found on your download sources — add this one manually' : undefined}>
                               <td className="px-3 py-2" onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>
                                 <input type="checkbox" className="selection-checkbox h-3.5 w-3.5"
                                   checked={spSelectedIds.has(tr.id)}
@@ -2438,9 +2457,9 @@ export default function DacManager() {
                               <td className="hidden md:table-cell max-w-[180px] truncate px-2 py-2 text-muted">{tr.album}</td>
                               <td className="whitespace-nowrap px-2 py-2">
                                 <span className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                                  tr.dacIsLossy ? 'border-amber-400/40 bg-amber-400/10 text-amber-300' : badge.cls
+                                  tr.dacIsLossy ? 'border-amber-400/40 bg-amber-400/10 text-amber-300' : (spNotFound.has(tr.id) && tr.matchStatus === 'missing' ? 'border-red-400/50 bg-red-500/15 text-red-300' : badge.cls)
                                 }`}>
-                                  {tr.dacIsLossy ? 'On DAC (Lossy)' : badge.label}
+                                  {tr.dacIsLossy ? 'On DAC (Lossy)' : (spNotFound.has(tr.id) && tr.matchStatus === 'missing' ? 'Not found' : badge.label)}
                                   {tr.dacMatch?.qualityLabel ? ` · ${tr.dacMatch.qualityLabel}` : ''}
                                   {tr.matchConfidence === 'fuzzy' ? ' ~' : ''}
                                 </span>
