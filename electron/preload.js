@@ -309,6 +309,7 @@ contextBridge.exposeInMainWorld('electron', {
   dacPruneEmpty: (payload) => invoke('dac:pruneEmpty', payload),
   dacEditTags: (payload) => invoke('dac:editTags', payload),
   dacPlanReorganize: (payload) => invoke('dac:planReorganize', payload),
+  dacPlanSmartSort: (payload) => invoke('dac:planSmartSort', payload),
   dacApplyReorganize: (payload) => invoke('dac:applyReorganize', payload),
   dacExportPlaylist: (payload) => invoke('dac:exportPlaylist', payload),
   dacPlanSyncLocal: (payload) => invoke('dac:planSyncLocal', payload),
@@ -316,6 +317,9 @@ contextBridge.exposeInMainWorld('electron', {
   dacPlanSmartPlacement: (payload) => invoke('dac:planSmartPlacement', payload),
   dacApplySmartPlacement: (payload) => invoke('dac:applySmartPlacement', payload),
   dacStageZip: () => invoke('dac:stageZip'),
+  dacPrepareFullLibrarySync: (payload) => invoke('dac:prepareFullLibrarySync', payload),
+  dacT3ListModels: () => invoke('dac:t3ListModels'),
+  dacT3SuggestPlacement: (payload) => invoke('dac:t3SuggestPlacement', payload),
   onDacScanProgress: (fn) => on('dac:scanProgress', (_, p) => fn(p)),
   onDacSyncProgress: (fn) => on('dac:syncProgress', (_, p) => fn(p)),
   // Official Spotify Web API OAuth PKCE client (electron/ipc/spotifyOauth.js)

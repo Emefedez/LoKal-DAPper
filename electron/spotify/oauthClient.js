@@ -279,7 +279,7 @@ async function fetchPlaylists(accessToken, { maxPlaylists = 500, fetchImpl = fet
         uri: String(pl.uri || `spotify:playlist:${pl.id}`),
         name: String(pl.name || 'Untitled Playlist'),
         owner: String(pl.owner?.display_name || pl.owner?.id || ''),
-        total: Number(pl.tracks?.total) || 0,
+        total: Number(pl.items?.total ?? pl.tracks?.total) || 0,
         thumbnail: pl.images?.[0]?.url || '',
         public: Boolean(pl.public),
       })
@@ -289,22 +289,86 @@ async function fetchPlaylists(accessToken, { maxPlaylists = 500, fetchImpl = fet
   return playlists
 }
 
-async function fetchPlaylistTracks(accessToken, playlistId, { maxTracks = 5000, fetchImpl = fetch } = {}) {
-  const cleanId = String(playlistId || '').replace(/^spotify:playlist:/, '').trim()
-  if (!/^[A-Za-z0-9]{22}$/.test(cleanId)) throw new Error('Invalid Spotify playlist ID.')
+async function fetchPlaylistEmbedFallback(cleanId, { fetchImpl = fetch } = {}) {
+  const res = await fetchImpl(`https://open.spotify.com/embed/playlist/${encodeURIComponent(cleanId)}`, {
+    headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'text/html' },
+  })
+  if (!res.ok) return null
+  const html = await res.text()
+  const match = html.match(/<script[^>]*id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i)
+  if (!match) return null
+  let data
+  try { data = JSON.parse(match[1]) } catch { return null }
+  const entity = data?.props?.pageProps?.state?.data?.entity
+  const list = Array.isArray(entity?.trackList) ? entity.trackList : []
+  if (!list.length) return null
   const tracks = []
-  let nextUrl = `/playlists/${encodeURIComponent(cleanId)}/tracks?limit=100`
+  for (const row of list) {
+    const uri = String(row?.uri || '')
+    const idMatch = uri.match(/^spotify:track:([A-Za-z0-9]+)$/)
+    const title = String(row?.title || '').trim()
+    const subtitle = String(row?.subtitle || '').replace(/\u00a0/g, ' ').trim()
+    if (!title || !subtitle) continue
+    const artists = subtitle.split(/\s*,\s*/).filter(Boolean)
+    tracks.push({
+      id: idMatch ? idMatch[1] : `${title}:${artists[0]}`,
+      uri,
+      title,
+      artist: artists.join(', '),
+      artists,
+      album: '',
+      trackNo: null,
+      discNo: null,
+      year: null,
+      duration: Number(row?.duration) > 0 ? Number(row.duration) / 1000 : 0,
+      isrc: null,
+      explicit: Boolean(row?.isExplicit),
+      artwork: entity?.visualIdentity?.image?.[0]?.url || '',
+      spotifyUrl: idMatch ? `https://open.spotify.com/track/${idMatch[1]}` : '',
+      addedAt: null,
+    })
+  }
+  return tracks.length ? { playlistId: cleanId, tracks, total: tracks.length } : null
+}
+
+async function fetchPlaylistPages(initialUrl, accessToken, { maxTracks = 5000, fetchImpl = fetch } = {}) {
+  const tracks = []
+  let nextUrl = initialUrl
   let total = null
   while (nextUrl && tracks.length < maxTracks) {
     const page = await spotifyApiGet(nextUrl, accessToken, { fetchImpl })
     if (total == null && Number.isFinite(Number(page?.total))) total = Number(page.total)
-    for (const item of page?.items || []) {
-      const normalized = normalizeSpotifyTrack(item?.track, { addedAt: item?.added_at || null })
+    for (const entry of page?.items || []) {
+      const raw = entry?.item || entry?.track || null
+      const normalized = normalizeSpotifyTrack(raw, { addedAt: entry?.added_at || null })
       if (normalized) tracks.push(normalized)
     }
     nextUrl = page?.next || null
   }
-  return { playlistId: cleanId, tracks: tracks.slice(0, maxTracks), total: total ?? tracks.length }
+  return { tracks: tracks.slice(0, maxTracks), total: total ?? tracks.length }
+}
+
+async function fetchPlaylistTracks(accessToken, playlistId, { maxTracks = 5000, fetchImpl = fetch } = {}) {
+  const cleanId = String(playlistId || '').replace(/^spotify:playlist:/, '').trim()
+  if (!/^[A-Za-z0-9]{22}$/.test(cleanId)) throw new Error('Invalid Spotify playlist ID.')
+  const itemsUrl = `/playlists/${encodeURIComponent(cleanId)}/items?limit=100`
+  const legacyUrl = `/playlists/${encodeURIComponent(cleanId)}/tracks?limit=100`
+  try {
+    const res = await fetchPlaylistPages(itemsUrl, accessToken, { maxTracks, fetchImpl })
+    return { playlistId: cleanId, ...res }
+  } catch (itemsErr) {
+    // Fall back to legacy /tracks endpoint (for older tokens/mocks), then public embed page if Spotify Dev Mode returns 403
+    try {
+      const res = await fetchPlaylistPages(legacyUrl, accessToken, { maxTracks, fetchImpl })
+      return { playlistId: cleanId, ...res }
+    } catch (legacyErr) {
+      if (itemsErr?.status === 403 || legacyErr?.status === 403) {
+        const embed = await fetchPlaylistEmbedFallback(cleanId, { fetchImpl }).catch(() => null)
+        if (embed) return embed
+      }
+      throw itemsErr
+    }
+  }
 }
 
 async function fetchSavedAlbums(accessToken, { maxAlbums = 500, fetchImpl = fetch } = {}) {
@@ -333,10 +397,11 @@ async function fetchSavedAlbums(accessToken, { maxAlbums = 500, fetchImpl = fetc
   return albums
 }
 
-async function searchTracks(accessToken, query, { limit = 25, fetchImpl = fetch } = {}) {
+async function searchTracks(accessToken, query, { limit = 10, fetchImpl = fetch } = {}) {
   const q = String(query || '').trim()
   if (!q) return []
-  const count = Math.max(1, Math.min(50, Number(limit) || 25))
+  // Spotify Web API (Feb 2026 Dev Mode) caps search limit to 10; higher values return 400 Invalid limit.
+  const count = Math.max(1, Math.min(10, Number(limit) || 10))
   const page = await spotifyApiGet(`/search?type=track&limit=${count}&q=${encodeURIComponent(q)}`, accessToken, { fetchImpl })
   return (page?.tracks?.items || []).map(tr => normalizeSpotifyTrack(tr)).filter(Boolean)
 }

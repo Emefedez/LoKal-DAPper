@@ -290,7 +290,7 @@ test('fetchLikedSongs, fetchPlaylists, fetchPlaylistTracks, and searchTracks han
         return makeMockResponse({
           next: null,
           items: [
-            { id: 'pl2', name: 'Focus', owner: { id: 'bob' }, tracks: { total: 5 }, images: [], public: false },
+            { id: 'pl2', name: 'Focus', owner: { id: 'bob' }, items: { total: 5 }, images: [], public: false },
           ],
         })
       }
@@ -350,7 +350,7 @@ test('fetchLikedSongs, fetchPlaylists, fetchPlaylistTracks, and searchTracks han
       })
     },
   })
-  assert.equal(capturedSearchUrl, 'https://api.spotify.com/v1/search?type=track&limit=50&q=Daft%20Punk%20%26%20Pharrell')
+  assert.equal(capturedSearchUrl, 'https://api.spotify.com/v1/search?type=track&limit=10&q=Daft%20Punk%20%26%20Pharrell')
   assert.equal(found.length, 1)
   assert.equal(found[0].title, 'Get Lucky')
 })

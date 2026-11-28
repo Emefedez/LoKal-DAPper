@@ -266,6 +266,7 @@ export const api = {
   dacPruneEmpty: (payload) => isE() && el()?.dacPruneEmpty ? el().dacPruneEmpty(payload) : Promise.resolve({ error: 'DAC manager requires the desktop app.' }),
   dacEditTags: (payload) => isE() && el()?.dacEditTags ? el().dacEditTags(payload) : Promise.resolve({ error: 'DAC manager requires the desktop app.' }),
   dacPlanReorganize: (payload) => isE() && el()?.dacPlanReorganize ? el().dacPlanReorganize(payload) : Promise.resolve({ error: 'DAC manager requires the desktop app.' }),
+  dacPlanSmartSort: (payload) => isE() && el()?.dacPlanSmartSort ? el().dacPlanSmartSort(payload) : Promise.resolve({ error: 'DAC manager requires the desktop app.' }),
   dacApplyReorganize: (payload) => isE() && el()?.dacApplyReorganize ? el().dacApplyReorganize(payload) : Promise.resolve({ error: 'DAC manager requires the desktop app.' }),
   dacExportPlaylist: (payload) => isE() && el()?.dacExportPlaylist ? el().dacExportPlaylist(payload) : Promise.resolve({ error: 'DAC manager requires the desktop app.' }),
   dacPlanSyncLocal: (payload) => isE() && el()?.dacPlanSyncLocal ? el().dacPlanSyncLocal(payload) : Promise.resolve({ error: 'DAC manager requires the desktop app.' }),
@@ -273,6 +274,9 @@ export const api = {
   dacPlanSmartPlacement: (payload) => isE() && el()?.dacPlanSmartPlacement ? el().dacPlanSmartPlacement(payload) : Promise.resolve({ error: 'DAC manager requires the desktop app.' }),
   dacApplySmartPlacement: (payload) => isE() && el()?.dacApplySmartPlacement ? el().dacApplySmartPlacement(payload) : Promise.resolve({ error: 'DAC manager requires the desktop app.' }),
   dacStageZip: () => isE() && el()?.dacStageZip ? el().dacStageZip() : Promise.resolve({ error: 'DAC manager requires the desktop app.' }),
+  dacPrepareFullLibrarySync: (payload) => isE() && el()?.dacPrepareFullLibrarySync ? el().dacPrepareFullLibrarySync(payload) : Promise.resolve({ error: 'DAC manager requires the desktop app.' }),
+  dacT3ListModels: () => isE() && el()?.dacT3ListModels ? el().dacT3ListModels() : Promise.resolve({ ok: false, providers: [], error: 'Desktop app required.' }),
+  dacT3SuggestPlacement: (payload) => isE() && el()?.dacT3SuggestPlacement ? el().dacT3SuggestPlacement(payload) : Promise.resolve({ ok: false, placements: {}, error: 'Desktop app required.' }),
   onDacScanProgress: (fn) => isE() && el()?.onDacScanProgress ? el().onDacScanProgress(fn) : () => {},
   onDacSyncProgress: (fn) => isE() && el()?.onDacSyncProgress ? el().onDacSyncProgress(fn) : () => {},
   // Official Spotify Web API OAuth PKCE client (desktop; electron/ipc/spotifyOauth.js)

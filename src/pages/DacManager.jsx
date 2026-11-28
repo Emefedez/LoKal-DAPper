@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import {
   Check, ChevronRight, Copy, Disc, Download, ExternalLink, FileDown, Folder, FolderPlus,
   HardDrive, Heart, LayoutGrid, List, ListMusic, Loader2, PanelLeft, Pencil, Play,
-  RefreshCw, Search, ShieldCheck, Trash2, Upload, Wand2, X,
+  RefreshCw, Search, ShieldCheck, Sparkles, Trash2, Upload, Wand2, X,
 } from 'lucide-react'
 import { api } from '../api'
 import { usePlayerStore } from '../store/player'
@@ -15,6 +15,15 @@ import { downloadMissingProviderTracks, ghostDownloadMessage } from '../ghostDow
 import { playOnline } from '../onlineActions'
 
 const PAGE_SIZE = 100
+const T3_MODEL_STORAGE_KEY = 'lokal-dac-t3-model'
+
+function readSavedT3Model() {
+  try { return localStorage.getItem(T3_MODEL_STORAGE_KEY) || '' } catch { return '' }
+}
+
+function isPlaylistPath(relPath) {
+  return /(?:^|\/)playlists?\//i.test(String(relPath || ''))
+}
 
 function preferredOnlineProvider() {
   try { return localStorage.getItem('lokal-online-provider') || 'yt' } catch { return 'yt' }
@@ -182,6 +191,7 @@ function findTreeNode(node, relPath) {
 export default function DacManager() {
   usePageReady(true)
   const nav = useNavigate()
+  const location = useLocation()
   const playQueue = usePlayerStore(s => s.playQueue)
 
   // Primary navigation inside DAC / DAP hub
@@ -224,12 +234,26 @@ export default function DacManager() {
   const [smartOverrides, setSmartOverrides] = useState({})
   const [smartDraftPaths, setSmartDraftPaths] = useState({})
   const smartRecomputeTimerRef = useRef(null)
+  const smartPlanSeqRef = useRef(0)
   const [smartPlan, setSmartPlan] = useState(null)
+  const [smartRemoveReplaced, setSmartRemoveReplaced] = useState(true)
   const [smartBusy, setSmartBusy] = useState(false)
 
-  // Reorganize state
+  // T3Code LLM Autofill state
+  const [t3Providers, setT3Providers] = useState([])
+  const [t3ModelKey, setT3ModelKey] = useState(readSavedT3Model) // `${driver}::${instanceId}::${slug}`
+  const [t3LoadingModels, setT3LoadingModels] = useState(false)
+  const [t3Busy, setT3Busy] = useState(false)
+  const [t3Error, setT3Error] = useState('')
+
+  // Reorganize & Smart Artist Sort state
+  const [reorgMode, setReorgMode] = useState('smart') // smart (gather loose/misplaced by artist) | template (all tracks)
   const [template, setTemplate] = useState('{artist}/{album}/{track} - {title}')
   const [reorgPlan, setReorgPlan] = useState(null)
+  const [smartSortOnlyExisting, setSmartSortOnlyExisting] = useState(false)
+  const [smartSortPlan, setSmartSortPlan] = useState(null)
+  const [smartSortDisabled, setSmartSortDisabled] = useState(() => new Set())
+  const [smartSortTargets, setSmartSortTargets] = useState({})
   const [reorgBusy, setReorgBusy] = useState(false)
 
   // Spotify OAuth PKCE & Sync state
@@ -486,9 +510,10 @@ export default function DacManager() {
     }
   }, [section, spStatus.connected, spAutoLoaded, spLoading]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Recompute Smart Placement dry-run whenever options/overrides change
+  // Recompute Smart Placement dry-run whenever options/overrides change (guarded against stale responses)
   const recomputeSmartPlan = useCallback(async (tracks, opts = {}) => {
     if (!config.rootPath || !tracks?.length) return
+    const seq = ++smartPlanSeqRef.current
     const plan = await api.dacPlanSmartPlacement({
       rootPath: config.rootPath,
       tracks,
@@ -497,6 +522,7 @@ export default function DacManager() {
       playlistName: opts.playlistName ?? smartPlaylistName,
       overrides: opts.overrides ?? smartOverrides,
     })
+    if (seq !== smartPlanSeqRef.current) return
     if (plan?.error) { showToast(plan.error); return }
     setSmartPlan(plan)
   }, [config.rootPath, smartMode, smartUseGenre, smartPlaylistName, smartOverrides])
@@ -535,6 +561,11 @@ export default function DacManager() {
   const toggleSmartSkip = (itemKey, skip) => {
     const next = { ...smartOverrides, [itemKey]: { ...(smartOverrides[itemKey] || {}), skip } }
     setSmartOverrides(next)
+    // Optimistically update checkbox state immediately so rapid toggling never lags or reverts
+    setSmartPlan(prev => prev ? {
+      ...prev,
+      items: prev.items.map(it => it.itemKey === itemKey ? { ...it, skip } : it),
+    } : prev)
     void recomputeSmartPlan(smartSourceTracks, { overrides: next })
   }
 
@@ -546,18 +577,200 @@ export default function DacManager() {
     await openSmartPlacement(res.tracks || [], { playlistName: 'Imported Archive', stageDir: res.stageDir || '' })
   }
 
+  const refreshT3Models = useCallback(async () => {
+    setT3LoadingModels(true)
+    setT3Error('')
+    const res = await api.dacT3ListModels().catch(err => ({ ok: false, error: err?.message }))
+    setT3LoadingModels(false)
+    if (!res?.ok || !Array.isArray(res.providers)) {
+      setT3Error(res?.error || 'T3Code backend unavailable.')
+      return
+    }
+    setT3Providers(res.providers)
+    if (!t3ModelKey) {
+      const firstProvider = res.providers[0]
+      const firstModel = firstProvider?.models?.[0]
+      if (firstProvider && firstModel) {
+        const key = `${firstProvider.driver}::${firstProvider.instanceId}::${firstModel.slug}`
+        setT3ModelKey(key)
+        try { localStorage.setItem(T3_MODEL_STORAGE_KEY, key) } catch {}
+      }
+    }
+  }, [t3ModelKey])
+
+  const parseSelectedT3Model = () => {
+    const [driver, instanceId, ...rest] = String(t3ModelKey || '').split('::')
+    const model = rest.join('::')
+    if (!driver || !model) return null
+    return { driver, instanceId: instanceId || driver, model }
+  }
+
+  // Load T3Code models on demand when opening Smart Add modal or Reorganize tab
+  useEffect(() => {
+    if ((smartPlan || section === 'reorganize') && !t3Providers.length && !t3LoadingModels && !t3Error) {
+      void refreshT3Models()
+    }
+  }, [smartPlan, section, t3Providers.length, t3LoadingModels, t3Error, refreshT3Models])
+
+  const handleSyncFullLocalLibrary = async () => {
+    if (!config.rootPath) { showToast('Select a DAC storage folder first.'); return }
+    const res = await api.dacPrepareFullLibrarySync({ rootPath: config.rootPath })
+    if (res?.error) { showToast(res.error); return }
+    const s = res?.stats || {}
+    if (!res?.tracks?.length) {
+      showToast(`Nothing new to sync (${s.skippedAlreadyOnDac || 0} already on DAC, ${s.skippedWorseQuality || 0} skipped as lower quality).`)
+      return
+    }
+    const skippedParts = [
+      s.skippedAlreadyOnDac && `${s.skippedAlreadyOnDac} already on DAC`,
+      s.skippedWorseQuality && `${s.skippedWorseQuality} lower-quality skipped`,
+      s.upgrades && `${s.upgrades} quality upgrade(s)`,
+    ].filter(Boolean).join(' · ')
+    if (skippedParts) showToast(`Ready: ${res.tracks.length} track(s) (${skippedParts})`)
+    await openSmartPlacement(res.tracks, { playlistName: 'Local Library Sync' })
+  }
+
+  const autofillSmartPlacementWithT3 = async () => {
+    const sel = parseSelectedT3Model()
+    if (!sel) { showToast('Choose a T3Code model first.'); return }
+    if (!smartPlan?.items?.length) return
+    const activeItems = smartPlan.items.filter(it => !it.skip)
+    if (!activeItems.length) { showToast('No active tracks to place.'); return }
+    setT3Busy(true); setT3Error('')
+    const toast = showLoadingToast(`Asking ${sel.model} for folder placements…`)
+    try {
+      const res = await api.dacT3SuggestPlacement({
+        ...sel,
+        existingFolders: smartPlan.existingFolders || [],
+        tracks: activeItems.map(it => ({
+          itemKey: it.itemKey,
+          title: it.title,
+          artist: it.artist,
+          genre: it.genre,
+          currentFolder: it.chosenAuthorPath,
+        })),
+      })
+      if (!res?.ok || !res.placements) {
+        const msg = res?.error || 'T3Code LLM placement failed.'
+        setT3Error(msg)
+        toast.close(msg)
+        return
+      }
+      const nextOverrides = { ...smartOverrides }
+      const nextDrafts = { ...smartDraftPaths }
+      let appliedCount = 0
+      for (const [k, folder] of Object.entries(res.placements)) {
+        nextOverrides[k] = { ...(nextOverrides[k] || {}), authorFolder: folder }
+        nextDrafts[k] = folder
+        appliedCount += 1
+      }
+      setSmartOverrides(nextOverrides)
+      setSmartDraftPaths(nextDrafts)
+      await recomputeSmartPlan(smartSourceTracks, { overrides: nextOverrides })
+      toast.close(`AI autofilled ${appliedCount} track placement(s) — review before adding.`)
+    } catch (err) {
+      const msg = err?.message || 'T3Code LLM request failed.'
+      setT3Error(msg)
+      toast.close(msg)
+    } finally {
+      setT3Busy(false)
+    }
+  }
+
+  const reviewDacPlacementWithT3 = async () => {
+    const sel = parseSelectedT3Model()
+    if (!sel) { showToast('Choose a T3Code model first.'); return }
+    if (!scan?.tracks?.length) return
+    setT3Busy(true); setT3Error('')
+    const toast = showLoadingToast(`Reviewing DAC placement with ${sel.model}…`)
+    try {
+      // Collect existing folders from the DAC scan tree
+      const existingFolders = []
+      const walkTree = (n) => {
+        if (!n) return
+        if (n.relativePath) existingFolders.push(n.relativePath)
+        for (const c of n.children || []) walkTree(c)
+      }
+      walkTree(scan.tree)
+
+      const res = await api.dacT3SuggestPlacement({
+        ...sel,
+        existingFolders: existingFolders.sort((a, b) => a.localeCompare(b)),
+        tracks: scan.tracks.slice(0, 80).map(tr => ({
+          itemKey: tr.relativePath,
+          title: tr.title,
+          artist: tr.artist,
+          album: tr.album,
+          genre: tr.genre,
+          currentFolder: tr.folder,
+        })),
+      })
+      if (!res?.ok || !res.placements) {
+        const msg = res?.error || 'T3Code placement review failed.'
+        setT3Error(msg)
+        toast.close(msg)
+        return
+      }
+      const existingLower = new Set(existingFolders.map(f => f.toLowerCase()))
+      const operations = []
+      let unchanged = 0
+      for (const tr of scan.tracks) {
+        const suggested = res.placements[tr.relativePath]
+        if (suggested === undefined || suggested === tr.folder) {
+          unchanged += 1
+          continue
+        }
+        const relativeTo = suggested ? `${suggested}/${tr.fileName}` : tr.fileName
+        if (relativeTo === tr.relativePath) {
+          unchanged += 1
+          continue
+        }
+        operations.push({
+          id: tr.id,
+          title: tr.title,
+          artist: tr.artist,
+          fileName: tr.fileName,
+          relativeFrom: tr.relativePath,
+          relativeTo,
+          targetFolder: suggested,
+          size: tr.size || 0,
+          reason: `AI (${sel.model})`,
+          willCreateFolder: Boolean(suggested) && !existingLower.has(suggested.toLowerCase()),
+          candidates: [],
+        })
+      }
+      setSmartSortPlan({
+        rootPath: config.rootPath,
+        existingFolders: existingFolders.sort((a, b) => a.localeCompare(b)),
+        operations,
+        unchanged,
+        totalScanned: scan.tracks.length,
+      })
+      setSmartSortDisabled(new Set())
+      setSmartSortTargets({})
+      toast.close(operations.length ? `AI proposed ${operations.length} move(s) — review below.` : 'AI confirmed your DAC folders look good.')
+    } catch (err) {
+      const msg = err?.message || 'T3Code placement review failed.'
+      setT3Error(msg)
+      toast.close(msg)
+    } finally {
+      setT3Busy(false)
+    }
+  }
+
   const executeSmartPlacement = async () => {
     if (!smartPlan) return
     setSmartBusy(true); setSyncProgress(null)
     const res = await api.dacApplySmartPlacement({
       rootPath: config.rootPath,
-      plan: smartPlan,
+      plan: { ...smartPlan, removeReplacedCopies: smartRemoveReplaced },
       cleanupStageDir: smartStageDir || undefined,
     })
     setSmartBusy(false); setSyncProgress(null)
     if (res?.error) { showToast(res.error); return }
     const plMsg = res.playlistResult?.relativePath ? ` + saved ${res.playlistResult.relativePath}` : ''
-    showToast(`Added ${res.copied?.length || 0} track(s) to DAC${plMsg}`)
+    const rmMsg = res.removedDuplicates?.length ? ` · removed ${res.removedDuplicates.length} replaced copy` : ''
+    showToast(`Added ${res.copied?.length || 0} track(s) to DAC${plMsg}${rmMsg}`)
     setSmartPlan(null)
     setSmartSourceTracks([])
     setSmartStageDir('')
@@ -590,10 +803,14 @@ export default function DacManager() {
 
   const toggleSelectAllVisible = () => {
     setSelectedPaths(prev => {
-      const all = visibleTracks.length > 0 && visibleTracks.every(t => prev.has(t.relativePath))
+      const anySelected = visibleTracks.some(t => prev.has(t.relativePath))
+      if (anySelected) {
+        const next = new Set(prev)
+        visibleTracks.forEach(t => next.delete(t.relativePath))
+        return next
+      }
       const next = new Set(prev)
-      if (all) visibleTracks.forEach(t => next.delete(t.relativePath))
-      else visibleTracks.forEach(t => next.add(t.relativePath))
+      visibleTracks.forEach(t => next.add(t.relativePath))
       return next
     })
   }
@@ -671,12 +888,59 @@ export default function DacManager() {
     }
   }
 
+  // Handle "Sync to DAP" handed off from the Downloads manager panel
+  const handledSyncKeyRef = useRef(null)
+  useEffect(() => {
+    const incoming = location.state?.syncTracks
+    if (!Array.isArray(incoming) || !incoming.length || !config.rootPath || !scan) return
+    if (handledSyncKeyRef.current === location.key) return
+    handledSyncKeyRef.current = location.key
+    void openSmartPlacement(incoming, { playlistName: location.state?.playlistName || 'Downloaded' })
+  }, [location.key, location.state, config.rootPath, scan]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const previewReorganize = async () => {
     if (!scan?.tracks?.length) return
     await api.dacSetConfig({ template })
     const plan = await api.dacPlanReorganize({ rootPath: config.rootPath, tracks: scan.tracks, template })
     if (plan?.error) { showToast(plan.error); return }
     setReorgPlan(plan)
+  }
+
+  const previewSmartSort = async (onlyExistingOverride = null) => {
+    if (!scan?.tracks?.length) return
+    const onlyExisting = onlyExistingOverride !== null ? onlyExistingOverride : smartSortOnlyExisting
+    const plan = await api.dacPlanSmartSort({
+      rootPath: config.rootPath,
+      tracks: scan.tracks,
+      groupLooseMin: 2,
+      onlyExisting,
+    })
+    if (plan?.error) { showToast(plan.error); return }
+    setSmartSortPlan(plan)
+    setSmartSortDisabled(new Set())
+    setSmartSortTargets({})
+  }
+
+  const executeSmartSort = async () => {
+    if (!smartSortPlan?.operations?.length) return
+    const activeOps = smartSortPlan.operations
+      .filter(op => !smartSortDisabled.has(op.relativeFrom))
+      .map(op => {
+        const customFolder = smartSortTargets[op.relativeFrom]
+        if (customFolder === undefined) return op
+        const cleanFolder = String(customFolder || '').replace(/^\/+|\/+$/g, '')
+        const relativeTo = cleanFolder ? `${cleanFolder}/${op.fileName}` : op.fileName
+        return { ...op, relativeTo }
+      })
+      .filter(op => op.relativeTo !== op.relativeFrom)
+    if (!activeOps.length) { showToast('No moves selected.'); return }
+    setReorgBusy(true)
+    const res = await api.dacApplyReorganize({ rootPath: config.rootPath, operations: activeOps, pruneEmpty: true })
+    setReorgBusy(false)
+    if (res?.error) { showToast(res.error); return }
+    showToast(`Sorted ${res.moved?.length || 0} track(s)${res.pruned?.length ? `, pruned ${res.pruned.length} empty folder(s)` : ''}`)
+    setSmartSortPlan(null)
+    await runScan(config.rootPath)
   }
 
   const executeReorganize = async () => {
@@ -818,6 +1082,11 @@ export default function DacManager() {
     [selectedSpotifyTracks]
   )
 
+  const selectedOnDacSpotifyTracks = useMemo(
+    () => selectedSpotifyTracks.filter(t => t.matchStatus === 'on_dac' && t.dacMatch?.relativePath),
+    [selectedSpotifyTracks]
+  )
+
   const previewSyncToDac = async () => {
     if (!config.rootPath) { showToast('Select a DAC storage folder first.'); return }
     const localMatches = selectedLocalSpotifyTracks.map(t => ({
@@ -921,6 +1190,11 @@ export default function DacManager() {
               className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-elevated/50 px-2.5 py-1.5 text-xs text-muted transition-colors hover:bg-card hover:text-text">
               <RefreshCw size={13} /> Drives
             </button>
+            <button type="button" onClick={handleSyncFullLocalLibrary} disabled={!config.rootPath}
+              title="Sync your entire downloaded Lokal library onto the DAP (skips duplicates and worse-quality copies)"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/15 px-3 py-1.5 text-xs font-medium text-accent transition-colors hover:bg-accent/25 disabled:opacity-40">
+              <Upload size={13} /> Sync Local Library
+            </button>
             <button type="button" onClick={handleImportZip} disabled={!config.rootPath}
               className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-elevated/50 px-3 py-1.5 text-xs text-text transition-colors hover:bg-card disabled:opacity-40">
               <Upload size={13} /> Import ZIP
@@ -943,7 +1217,7 @@ export default function DacManager() {
             className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-border/70 bg-elevated/50 p-1">
             {[
               ['library', `Library (${scan?.tracks?.length || 0})`],
-              ['reorganize', 'Reorganize'],
+              ['reorganize', 'Review Placement'],
               ['duplicates', `Duplicates (${scan?.duplicates?.length || 0})`],
               ['spotify', 'Spotify Sync'],
             ].map(([id, label]) => (
@@ -1168,10 +1442,16 @@ export default function DacManager() {
                     <ListMusic size={13} /> M3U ({selectedPaths.size || filteredTracks.length})
                   </button>
                   {selectedPaths.size > 0 && (
-                    <button type="button" onClick={() => deletePaths([...selectedPaths])}
-                      className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-1.5 text-xs text-red-300 hover:bg-red-500/25">
-                      <Trash2 size={13} /> {selectedPaths.size}
-                    </button>
+                    <>
+                      <button type="button" onClick={() => setSelectedPaths(new Set())}
+                        className="inline-flex items-center gap-1 rounded-lg border border-border/60 bg-elevated/50 px-2.5 py-1.5 text-xs text-muted hover:text-text">
+                        <X size={12} /> Clear ({selectedPaths.size})
+                      </button>
+                      <button type="button" onClick={() => deletePaths([...selectedPaths])}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-1.5 text-xs text-red-300 hover:bg-red-500/25">
+                        <Trash2 size={13} /> Delete ({selectedPaths.size})
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
@@ -1487,64 +1767,212 @@ export default function DacManager() {
         )
       )}
 
-      {/* SECTION 2: REORGANIZE STRUCTURE */}
+      {/* SECTION 2: REORGANIZE & SMART ARTIST SORT */}
       {section === 'reorganize' && (
         <div className="space-y-4">
-          <div className="rounded-2xl border border-border/60 bg-surface/60 p-5 space-y-3.5">
-            <div className="flex items-center gap-2 text-xs text-emerald-300">
-              <ShieldCheck size={15} />
-              <span>FAT32/exFAT-safe filenames · Strict DAC root confinement · Mandatory dry-run preview before moving any file</span>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {(config.presets || []).map(p => (
-                <button key={p.id} type="button" onClick={() => { setTemplate(p.template); setReorgPlan(null) }}
-                  className={`rounded-full border px-3 py-1 text-xs transition-colors ${template === p.template ? 'border-accent/50 bg-accent/15 text-accent' : 'border-border/60 bg-elevated/50 text-muted hover:text-text'}`}>
-                  {p.label}
-                </button>
-              ))}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <input value={template} onChange={e => { setTemplate(e.target.value); setReorgPlan(null) }}
-                className="flex-1 min-w-[260px] rounded-lg border border-border/70 bg-base px-3 py-2 font-mono text-xs text-text outline-none focus:border-accent"
-                placeholder="{artist}/{album}/{track} - {title}" />
-              <button type="button" disabled={!scan?.tracks?.length} onClick={previewReorganize}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-slate-950 disabled:opacity-40">
-                <Wand2 size={13} /> Preview Changes
-              </button>
-            </div>
-            <p className="text-[11px] text-muted">
-              Tokens: <code className="text-text">{'{artist}'}</code>, <code className="text-text">{'{album_artist}'}</code>, <code className="text-text">{'{album}'}</code>, <code className="text-text">{'{track}'}</code>, <code className="text-text">{'{disc}'}</code>, <code className="text-text">{'{title}'}</code>, <code className="text-text">{'{year}'}</code>, <code className="text-text">{'{genre}'}</code>, <code className="text-text">{'{format}'}</code>
-            </p>
+          <div className="inline-flex items-center gap-1 rounded-xl border border-border/70 bg-elevated/50 p-1">
+            <button type="button" onClick={() => setReorgMode('smart')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${reorgMode === 'smart' ? 'bg-accent/20 text-accent' : 'text-muted hover:text-white'}`}>
+              Smart Sort by Artist (Preserve Folders)
+            </button>
+            <button type="button" onClick={() => setReorgMode('template')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${reorgMode === 'template' ? 'bg-accent/20 text-accent' : 'text-muted hover:text-white'}`}>
+              Template Reorganize (All Tracks)
+            </button>
           </div>
 
-          {reorgPlan && (
-            <div className="space-y-3 rounded-2xl border border-border/60 bg-surface/60 p-5">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-text">
-                  <strong>{reorgPlan.operations.length}</strong> file(s) will move · <strong>{reorgPlan.unchanged}</strong> already match
-                </span>
-                {reorgPlan.operations.length > 0 && (
-                  <button type="button" disabled={reorgBusy} onClick={executeReorganize}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-50">
-                    <Check size={13} /> {reorgBusy ? 'Moving files…' : `Apply ${reorgPlan.operations.length} Move(s)`}
+          {reorgMode === 'smart' ? (
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-border/60 bg-surface/60 p-5 space-y-3.5">
+                <div className="flex items-center gap-2 text-xs text-emerald-300">
+                  <ShieldCheck size={15} />
+                  <span>Gathers loose or misplaced songs into matching existing artist folders (e.g. Ibán → Iban, Jaloner) or groups repeated loose artists (e.g. Metrika) without touching your other folders.</span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <label className="inline-flex items-center gap-2 text-xs text-text cursor-pointer">
+                    <input type="checkbox" className="selection-checkbox h-3.5 w-3.5"
+                      checked={!smartSortOnlyExisting}
+                      onChange={e => {
+                        const onlyEx = !e.target.checked
+                        setSmartSortOnlyExisting(onlyEx)
+                        if (smartSortPlan) void previewSmartSort(onlyEx)
+                      }} />
+                    Also create an artist subfolder when 2+ loose tracks share the same artist
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" disabled={!scan?.tracks?.length} onClick={() => previewSmartSort()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-slate-950 disabled:opacity-40">
+                      <Wand2 size={13} /> Scan &amp; Preview Sort
+                    </button>
+                  </div>
+                </div>
+
+                {/* T3Code AI Review Placement Bar */}
+                <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-3">
+                  <Sparkles size={13} className="text-accent shrink-0" />
+                  <span className="text-[11px] font-medium text-text">AI Review (T3Code):</span>
+                  <select
+                    value={t3ModelKey}
+                    onChange={e => {
+                      setT3ModelKey(e.target.value)
+                      try { localStorage.setItem(T3_MODEL_STORAGE_KEY, e.target.value) } catch {}
+                    }}
+                    className="max-w-[260px] flex-1 rounded-lg border border-border/70 bg-base px-2.5 py-1.5 text-xs text-text outline-none focus:border-accent"
+                  >
+                    {!t3Providers.length && <option value="">{t3LoadingModels ? 'Loading T3Code models…' : 'No T3Code models loaded'}</option>}
+                    {t3Providers.map(prov => (
+                      <optgroup key={`${prov.driver}:${prov.instanceId}`} label={`${prov.label} (${prov.driver})`}>
+                        {prov.models.map(m => (
+                          <option key={`${prov.driver}::${prov.instanceId}::${m.slug}`} value={`${prov.driver}::${prov.instanceId}::${m.slug}`}>
+                            {m.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                  <button type="button" onClick={refreshT3Models} disabled={t3LoadingModels} title="Refresh T3Code models"
+                    className="rounded-lg border border-border/60 bg-elevated/50 p-1.5 text-muted hover:text-text disabled:opacity-40">
+                    <RefreshCw size={12} className={t3LoadingModels ? 'animate-spin' : ''} />
                   </button>
-                )}
+                  <button type="button" disabled={t3Busy || !scan?.tracks?.length || !t3ModelKey} onClick={reviewDacPlacementWithT3}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/15 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/25 disabled:opacity-40">
+                    {t3Busy ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
+                    {t3Busy ? 'Asking AI…' : 'Review Placement with AI'}
+                  </button>
+                  {t3Error && <span className="text-[11px] text-amber-300">{t3Error}</span>}
+                </div>
               </div>
-              {reorgPlan.operations.length > 0 && (
-                <div className="max-h-80 overflow-y-auto rounded-xl border border-border/60">
-                  <table className="w-full text-left text-[11px] font-mono">
-                    <thead className="bg-elevated/60 text-muted">
-                      <tr><th className="px-3 py-2">Current Path</th><th className="px-3 py-2">New Path</th></tr>
-                    </thead>
-                    <tbody className="divide-y divide-border/35">
-                      {reorgPlan.operations.slice(0, 200).map(op => (
-                        <tr key={op.relativeFrom}>
-                          <td className="px-3 py-1.5 text-muted">{op.relativeFrom}</td>
-                          <td className="px-3 py-1.5 text-emerald-300">{op.relativeTo}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+
+              {smartSortPlan && (
+                <div className="space-y-3 rounded-2xl border border-border/60 bg-surface/60 p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-text">
+                      <strong>{smartSortPlan.operations.filter(op => !smartSortDisabled.has(op.relativeFrom)).length}</strong> track(s) to sort · <strong>{smartSortPlan.unchanged}</strong> already organized
+                    </span>
+                    {smartSortPlan.operations.length > 0 && (
+                      <button type="button"
+                        disabled={reorgBusy || !smartSortPlan.operations.some(op => !smartSortDisabled.has(op.relativeFrom))}
+                        onClick={executeSmartSort}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-50">
+                        <Check size={13} /> {reorgBusy ? 'Sorting…' : `Apply ${smartSortPlan.operations.filter(op => !smartSortDisabled.has(op.relativeFrom)).length} Move(s)`}
+                      </button>
+                    )}
+                  </div>
+                  {smartSortPlan.operations.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-muted">Everything on this DAC is already sorted cleanly.</p>
+                  ) : (
+                    <div className="max-h-96 overflow-y-auto divide-y divide-border/35 rounded-xl border border-border/60 bg-base">
+                      {smartSortPlan.operations.map(op => {
+                        const disabled = smartSortDisabled.has(op.relativeFrom)
+                        const folderVal = smartSortTargets[op.relativeFrom] !== undefined ? smartSortTargets[op.relativeFrom] : op.targetFolder
+                        const existingList = smartSortPlan.existingFolders || []
+                        const exactExisting = existingList.includes(folderVal)
+                        return (
+                          <div key={op.relativeFrom} className={`flex flex-wrap items-center justify-between gap-2.5 p-3 text-xs ${disabled ? 'opacity-45' : ''}`}>
+                            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                              <input type="checkbox" className="selection-checkbox mt-0.5 h-3.5 w-3.5 shrink-0"
+                                checked={!disabled}
+                                onChange={() => setSmartSortDisabled(prev => {
+                                  const next = new Set(prev)
+                                  if (next.has(op.relativeFrom)) next.delete(op.relativeFrom)
+                                  else next.add(op.relativeFrom)
+                                  return next
+                                })} />
+                              <div className="min-w-0">
+                                <div className="truncate font-mono text-[11px] text-muted">{op.relativeFrom}</div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                                  <span className={`rounded-full border px-1.5 py-px text-[9px] font-medium ${
+                                    op.willCreateFolder && !exactExisting
+                                      ? 'border-amber-400/40 bg-amber-400/10 text-amber-300'
+                                      : 'border-emerald-400/40 bg-emerald-400/10 text-emerald-300'
+                                  }`}>
+                                    {op.reason}
+                                  </span>
+                                  <span className="truncate font-mono text-[11px] text-emerald-300">→ {folderVal ? `${folderVal}/${op.fileName}` : op.fileName}</span>
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <select
+                                value={exactExisting ? folderVal : '__custom__'}
+                                onChange={e => {
+                                  if (e.target.value !== '__custom__') {
+                                    setSmartSortTargets(prev => ({ ...prev, [op.relativeFrom]: e.target.value }))
+                                  }
+                                }}
+                                className="max-w-[200px] rounded-md border border-border/60 bg-elevated px-2 py-1 text-[11px] text-text outline-none focus:border-accent"
+                              >
+                                <option value="__custom__">Target: {folderVal || '(Root)'}</option>
+                                {existingList.map(f => <option key={f} value={f}>{f}</option>)}
+                              </select>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-border/60 bg-surface/60 p-5 space-y-3.5">
+                <div className="flex items-center gap-2 text-xs text-emerald-300">
+                  <ShieldCheck size={15} />
+                  <span>FAT32/exFAT-safe filenames · Strict DAC root confinement · Mandatory dry-run preview before moving any file</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(config.presets || []).map(p => (
+                    <button key={p.id} type="button" onClick={() => { setTemplate(p.template); setReorgPlan(null) }}
+                      className={`rounded-full border px-3 py-1 text-xs transition-colors ${template === p.template ? 'border-accent/50 bg-accent/15 text-accent' : 'border-border/60 bg-elevated/50 text-muted hover:text-text'}`}>
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input value={template} onChange={e => { setTemplate(e.target.value); setReorgPlan(null) }}
+                    className="flex-1 min-w-[260px] rounded-lg border border-border/70 bg-base px-3 py-2 font-mono text-xs text-text outline-none focus:border-accent"
+                    placeholder="{artist}/{album}/{track} - {title}" />
+                  <button type="button" disabled={!scan?.tracks?.length} onClick={previewReorganize}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-slate-950 disabled:opacity-40">
+                    <Wand2 size={13} /> Preview Changes
+                  </button>
+                </div>
+                <p className="text-[11px] text-muted">
+                  Tokens: <code className="text-text">{'{artist}'}</code>, <code className="text-text">{'{album_artist}'}</code>, <code className="text-text">{'{album}'}</code>, <code className="text-text">{'{track}'}</code>, <code className="text-text">{'{disc}'}</code>, <code className="text-text">{'{title}'}</code>, <code className="text-text">{'{year}'}</code>, <code className="text-text">{'{genre}'}</code>, <code className="text-text">{'{format}'}</code>
+                </p>
+              </div>
+
+              {reorgPlan && (
+                <div className="space-y-3 rounded-2xl border border-border/60 bg-surface/60 p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-text">
+                      <strong>{reorgPlan.operations.length}</strong> file(s) will move · <strong>{reorgPlan.unchanged}</strong> already match
+                    </span>
+                    {reorgPlan.operations.length > 0 && (
+                      <button type="button" disabled={reorgBusy} onClick={executeReorganize}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-50">
+                        <Check size={13} /> {reorgBusy ? 'Moving files…' : `Apply ${reorgPlan.operations.length} Move(s)`}
+                      </button>
+                    )}
+                  </div>
+                  {reorgPlan.operations.length > 0 && (
+                    <div className="max-h-80 overflow-y-auto rounded-xl border border-border/60">
+                      <table className="w-full text-left text-[11px] font-mono">
+                        <thead className="bg-elevated/60 text-muted">
+                          <tr><th className="px-3 py-2">Current Path</th><th className="px-3 py-2">New Path</th></tr>
+                        </thead>
+                        <tbody className="divide-y divide-border/35">
+                          {reorgPlan.operations.slice(0, 200).map(op => (
+                            <tr key={op.relativeFrom}>
+                              <td className="px-3 py-1.5 text-muted">{op.relativeFrom}</td>
+                              <td className="px-3 py-1.5 text-emerald-300">{op.relativeTo}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1559,38 +1987,88 @@ export default function DacManager() {
             <div className="rounded-2xl border border-border/50 bg-surface/50 py-14 text-center text-xs text-muted">
               No duplicate tracks detected on the DAC.
             </div>
-          ) : (
-            scan.duplicates.map(group => (
-              <div key={group.key} className="rounded-2xl border border-border/60 bg-surface/60 p-4 space-y-2.5">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2.5">
-                    <CoverThumb src={group.tracks[0]?.artworkKey ? artworks[group.tracks[0].artworkKey] : null} label={group.title} size={36} />
-                    <div>
-                      <span className="font-semibold text-white">{group.title}</span>
-                      <span className="text-muted"> — {group.artist}</span>
-                    </div>
+          ) : (() => {
+            const allLowerQuality = scan.duplicates.flatMap(g => g.tracks.slice(1).map(t => t.relativePath))
+            const authorCopiesWithPlaylist = scan.duplicates.flatMap(g => {
+              const hasPl = g.tracks.some(t => isPlaylistPath(t.relativePath))
+              if (!hasPl) return []
+              return g.tracks.filter(t => !isPlaylistPath(t.relativePath)).map(t => t.relativePath)
+            })
+            return (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-border/60 bg-surface/60 p-3.5 text-xs">
+                  <div className="text-muted">
+                    <strong className="text-text">{scan.duplicates.length}</strong> duplicate group(s) on DAC · Tip: since DAP firmware filters by Artist tag, keeping only the playlist copy avoids artist-view duplicates.
                   </div>
-                  <button type="button"
-                    onClick={() => deletePaths(group.tracks.slice(1).map(t => t.relativePath))}
-                    className="rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-1.5 text-xs text-red-300 hover:bg-red-500/25">
-                    Remove {group.tracks.length - 1} Lower-Quality Copy
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {authorCopiesWithPlaylist.length > 0 && (
+                      <button type="button"
+                        onClick={() => deletePaths(authorCopiesWithPlaylist)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/15 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/25">
+                        <Trash2 size={12} /> Keep Playlist Copies (Remove {authorCopiesWithPlaylist.length} Author Copy)
+                      </button>
+                    )}
+                    <button type="button"
+                      onClick={() => deletePaths(allLowerQuality)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-1.5 text-xs text-red-300 hover:bg-red-500/25">
+                      <Trash2 size={12} /> Remove All {allLowerQuality.length} Lower-Quality Copies
+                    </button>
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  {group.tracks.map((tr, idx) => (
-                    <div key={tr.relativePath} className="flex items-center justify-between gap-2 rounded-lg bg-base/70 px-3 py-2 text-[11px]">
-                      <div className="min-w-0 flex-1 truncate font-mono text-muted">
-                        {idx === 0 && <span className="mr-2 rounded-full bg-emerald-500/20 px-2 py-0.5 font-sans text-[10px] text-emerald-300">Keep Best</span>}
-                        {tr.relativePath}
+
+                {scan.duplicates.map(group => {
+                  const nonPlaylistCopies = group.tracks.some(t => isPlaylistPath(t.relativePath))
+                    ? group.tracks.filter(t => !isPlaylistPath(t.relativePath)).map(t => t.relativePath)
+                    : []
+                  return (
+                    <div key={group.key} className="rounded-2xl border border-border/60 bg-surface/60 p-4 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2.5">
+                          <CoverThumb src={group.tracks[0]?.artworkKey ? artworks[group.tracks[0].artworkKey] : null} label={group.title} size={36} />
+                          <div>
+                            <span className="font-semibold text-white">{group.title}</span>
+                            <span className="text-muted"> — {group.artist}</span>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {nonPlaylistCopies.length > 0 && (
+                            <button type="button"
+                              onClick={() => deletePaths(nonPlaylistCopies)}
+                              className="rounded-lg border border-accent/40 bg-accent/15 px-2.5 py-1.5 text-xs font-medium text-accent hover:bg-accent/25">
+                              Keep Playlist Copy (Delete Author Copy)
+                            </button>
+                          )}
+                          <button type="button"
+                            onClick={() => deletePaths(group.tracks.slice(1).map(t => t.relativePath))}
+                            className="rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-1.5 text-xs text-red-300 hover:bg-red-500/25">
+                            Remove {group.tracks.length - 1} Lower-Quality
+                          </button>
+                        </div>
                       </div>
-                      <span className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10px] ${tierBadgeClass(tr.qualityTier)}`}>{tr.qualityLabel}</span>
-                      <span className="shrink-0 tabular-nums text-muted">{formatBytes(tr.size)}</span>
+                      <div className="space-y-1">
+                        {group.tracks.map((tr, idx) => (
+                          <div key={tr.relativePath} className="flex items-center justify-between gap-2 rounded-lg bg-base/70 px-3 py-2 text-[11px]">
+                            <div className="min-w-0 flex-1 truncate font-mono text-muted">
+                              {idx === 0 && <span className="mr-2 rounded-full bg-emerald-500/20 px-2 py-0.5 font-sans text-[10px] text-emerald-300">Best</span>}
+                              {isPlaylistPath(tr.relativePath) && <span className="mr-2 rounded-full bg-sky-500/20 px-2 py-0.5 font-sans text-[10px] text-sky-300">Playlist</span>}
+                              {tr.relativePath}
+                            </div>
+                            <span className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10px] ${tierBadgeClass(tr.qualityTier)}`}>{tr.qualityLabel}</span>
+                            <span className="shrink-0 tabular-nums text-muted">{formatBytes(tr.size)}</span>
+                            <button type="button" title="Delete this copy"
+                              onClick={() => deletePaths([tr.relativePath])}
+                              className="shrink-0 rounded-md p-1 text-muted hover:bg-red-500/15 hover:text-red-400">
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                  ))}
-                </div>
-              </div>
-            ))
-          )}
+                  )
+                })}
+              </>
+            )
+          })()}
         </div>
       )}
 
@@ -1744,6 +2222,13 @@ export default function DacManager() {
                         className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-slate-950 hover:opacity-90">
                         <Upload size={13} /> Sync Local → DAC ({selectedLocalSpotifyTracks.length})
                       </button>
+                      {spSelectedIds.size > 0 && selectedOnDacSpotifyTracks.length > 0 && (
+                        <button type="button"
+                          onClick={() => deletePaths(selectedOnDacSpotifyTracks.map(t => t.dacMatch.relativePath))}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-1.5 text-xs text-red-300 hover:bg-red-500/25">
+                          <Trash2 size={12} /> Remove from DAC ({selectedOnDacSpotifyTracks.length})
+                        </button>
+                      )}
                       <button type="button" onClick={() => {
                         const onDac = selectedSpotifyTracks.filter(t => t.dacMatch?.relativePath).map(t => ({
                           relativePath: t.dacMatch.relativePath, title: t.title, artist: t.artist, duration: t.duration,
@@ -1803,11 +2288,15 @@ export default function DacManager() {
                             <input type="checkbox" className="selection-checkbox h-3.5 w-3.5"
                               checked={visibleSpotifyTracks.length > 0 && visibleSpotifyTracks.every(t => spSelectedIds.has(t.id))}
                               onChange={() => {
-                                const all = visibleSpotifyTracks.every(t => spSelectedIds.has(t.id))
+                                const anySelected = visibleSpotifyTracks.some(t => spSelectedIds.has(t.id))
                                 setSpSelectedIds(prev => {
+                                  if (anySelected) {
+                                    const next = new Set(prev)
+                                    visibleSpotifyTracks.forEach(t => next.delete(t.id))
+                                    return next
+                                  }
                                   const next = new Set(prev)
-                                  if (all) visibleSpotifyTracks.forEach(t => next.delete(t.id))
-                                  else visibleSpotifyTracks.forEach(t => next.add(t.id))
+                                  visibleSpotifyTracks.forEach(t => next.add(t.id))
                                   return next
                                 })
                               }} />
@@ -1816,7 +2305,7 @@ export default function DacManager() {
                           <th className="hidden md:table-cell px-2 py-2.5">Album</th>
                           <th className="px-2 py-2.5">Status</th>
                           <th className="px-2 py-2.5 text-right">Time</th>
-                          <th className="px-3 py-2.5 text-right">Download / Search</th>
+                          <th className="px-3 py-2.5 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border/30">
@@ -1827,7 +2316,7 @@ export default function DacManager() {
                             <tr key={tr.id}
                               onDoubleClick={() => void playSpotifyTrack(tr)}
                               className="group hover:bg-white/[0.04] transition-colors">
-                              <td className="px-3 py-2">
+                              <td className="px-3 py-2" onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>
                                 <input type="checkbox" className="selection-checkbox h-3.5 w-3.5"
                                   checked={spSelectedIds.has(tr.id)}
                                   onChange={() => setSpSelectedIds(prev => {
@@ -1889,13 +2378,30 @@ export default function DacManager() {
                                       <ExternalLink size={11} />
                                     </button>
                                   </div>
-                                ) : tr.dacIsLossy ? (
+                                ) : tr.matchStatus === 'in_local' && tr.localMatch?.file_path ? (
                                   <button type="button"
-                                    onClick={() => openInLokalSearch(tr)}
-                                    title="Find a higher-quality version in Lokal Search"
-                                    className="inline-flex items-center gap-1 rounded-lg border border-border/60 bg-elevated/50 px-2 py-1 text-[11px] text-muted hover:bg-card hover:text-text">
-                                    <Search size={11} /> Search
+                                    onClick={() => openSmartPlacement([{ ...tr.localMatch, genre: tr.localMatch.genre || '' }], { playlistName: spActivePlaylist?.name || 'Spotify Sync' })}
+                                    title="Copy this downloaded song onto your DAP"
+                                    className="inline-flex items-center gap-1 rounded-lg bg-accent/15 border border-accent/40 px-2.5 py-1 text-[11px] font-medium text-accent hover:bg-accent/25">
+                                    <Upload size={11} /> Sync to DAP
                                   </button>
+                                ) : tr.matchStatus === 'on_dac' && tr.dacMatch?.relativePath ? (
+                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                    {tr.dacIsLossy && (
+                                      <button type="button"
+                                        onClick={() => openInLokalSearch(tr)}
+                                        title="Find a higher-quality version in Lokal Search"
+                                        className="inline-flex items-center gap-1 rounded-lg border border-border/60 bg-elevated/50 px-2 py-1 text-[11px] text-muted hover:bg-card hover:text-text">
+                                        <Search size={11} /> Search
+                                      </button>
+                                    )}
+                                    <button type="button"
+                                      onClick={() => deletePaths([tr.dacMatch.relativePath], { label: tr.title })}
+                                      title={`Remove ${tr.dacMatch.relativePath} from DAC`}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-red-500/35 bg-red-500/10 px-2.5 py-1 text-[11px] text-red-300 hover:bg-red-500/20">
+                                      <Trash2 size={11} /> Remove
+                                    </button>
+                                  </div>
                                 ) : null}
                               </td>
                             </tr>
@@ -2094,6 +2600,52 @@ export default function DacManager() {
                   onChange={e => { setSmartPlaylistName(e.target.value); void recomputeSmartPlan(smartSourceTracks, { playlistName: e.target.value }) }}
                   className="flex-1 rounded-lg border border-border/70 bg-base px-3 py-1.5 text-text outline-none focus:border-accent" />
               </div>
+            )}
+
+            {/* T3Code AI Autofill Bar inside Smart Add */}
+            {smartMode !== 'playlist' && (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border/60 bg-elevated/40 px-3 py-2">
+                <Sparkles size={13} className="text-accent shrink-0" />
+                <span className="text-[11px] font-medium text-text">T3Code AI:</span>
+                <select
+                  value={t3ModelKey}
+                  onChange={e => {
+                    setT3ModelKey(e.target.value)
+                    try { localStorage.setItem(T3_MODEL_STORAGE_KEY, e.target.value) } catch {}
+                  }}
+                  className="max-w-[240px] flex-1 rounded-md border border-border/60 bg-base px-2 py-1 text-[11px] text-text outline-none focus:border-accent"
+                >
+                  {!t3Providers.length && <option value="">{t3LoadingModels ? 'Loading T3Code models…' : 'T3Code models unavailable'}</option>}
+                  {t3Providers.map(prov => (
+                    <optgroup key={`${prov.driver}:${prov.instanceId}`} label={`${prov.label} (${prov.driver})`}>
+                      {prov.models.map(m => (
+                        <option key={`${prov.driver}::${prov.instanceId}::${m.slug}`} value={`${prov.driver}::${prov.instanceId}::${m.slug}`}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+                <button type="button" onClick={refreshT3Models} disabled={t3LoadingModels} title="Refresh T3Code models"
+                  className="rounded-md border border-border/60 bg-surface p-1 text-muted hover:text-text disabled:opacity-40">
+                  <RefreshCw size={11} className={t3LoadingModels ? 'animate-spin' : ''} />
+                </button>
+                <button type="button" disabled={t3Busy || !t3ModelKey} onClick={autofillSmartPlacementWithT3}
+                  className="inline-flex items-center gap-1 rounded-md border border-accent/40 bg-accent/15 px-2.5 py-1 text-[11px] font-medium text-accent hover:bg-accent/25 disabled:opacity-40">
+                  {t3Busy ? <Loader2 size={11} className="animate-spin" /> : <Sparkles size={11} />}
+                  {t3Busy ? 'Autofilling…' : 'Autofill Folders'}
+                </button>
+                {t3Error && <span className="w-full text-[10px] text-amber-300">{t3Error}</span>}
+              </div>
+            )}
+
+            {smartPlan.items.some(i => i.replacesDacPath) && (
+              <label className="inline-flex items-center gap-2 text-[11px] text-text cursor-pointer">
+                <input type="checkbox" className="selection-checkbox h-3.5 w-3.5"
+                  checked={smartRemoveReplaced}
+                  onChange={e => setSmartRemoveReplaced(e.target.checked)} />
+                Remove older / author-folder duplicate copies from DAC when copying ({smartPlan.items.filter(i => !i.skip && i.replacesDacPath).length})
+              </label>
             )}
 
             {smartPlan.needsUserChoiceCount > 0 && (

@@ -2,6 +2,7 @@
 
 const { getDB } = require('./db')
 const dac = require('../dac/manager')
+const t3Llm = require('../dac/t3Llm')
 
 // Last scanned DAC snapshot cached in memory so Spotify matcher can cross-check instantly.
 let lastDacScan = null
@@ -124,6 +125,15 @@ function registerDacHandlers(ipcMain, { getWindow } = {}) {
     } catch (error) { return { error: error.message } }
   })
 
+  ipcMain.handle('dac:planSmartSort', async (_, { rootPath, tracks, groupLooseMin = 2, onlyExisting = false } = {}) => {
+    try {
+      const targetRoot = rootPath || getDacConfig().rootPath
+      const list = Array.isArray(tracks) ? tracks : (lastDacScan?.tracks || [])
+      const dacSnapshot = lastDacScan?.rootPath === targetRoot ? lastDacScan : null
+      return dac.planSmartSort(targetRoot, list, dacSnapshot, { groupLooseMin, onlyExisting })
+    } catch (error) { return { error: error.message } }
+  })
+
   ipcMain.handle('dac:applyReorganize', async (_, { rootPath, operations, pruneEmpty = true } = {}) => {
     try {
       const targetRoot = rootPath || getDacConfig().rootPath
@@ -200,6 +210,29 @@ function registerDacHandlers(ipcMain, { getWindow } = {}) {
       if (picked.canceled || !zipPath) return { canceled: true }
       return await dac.stageAudioArchive(zipPath)
     } catch (error) { return { error: error.message } }
+  })
+
+  ipcMain.handle('dac:prepareFullLibrarySync', async (_, { rootPath } = {}) => {
+    try {
+      const targetRoot = rootPath || getDacConfig().rootPath
+      if (!targetRoot) return { error: 'Select a DAC storage folder first.' }
+      const db = getDB()
+      const localTracks = db.prepare(
+        "SELECT id, file_path, title, artist, album, album_artist, track_num, year, genre, bitrate, sample_rate, bit_depth FROM tracks WHERE file_path NOT LIKE 'ghost://%' AND file_path NOT LIKE 'stream://%'"
+      ).all()
+      const dacTracks = lastDacScan?.rootPath === targetRoot ? (lastDacScan.tracks || []) : []
+      return dac.selectLocalLibraryForDacSync(localTracks, dacTracks)
+    } catch (error) { return { error: error.message } }
+  })
+
+  ipcMain.handle('dac:t3ListModels', async () => {
+    try { return await t3Llm.listT3Models() }
+    catch (error) { return { ok: false, providers: [], error: error.message } }
+  })
+
+  ipcMain.handle('dac:t3SuggestPlacement', async (_, payload = {}) => {
+    try { return await t3Llm.suggestPlacementWithT3(payload) }
+    catch (error) { return { ok: false, placements: {}, error: error.message } }
   })
 }
 

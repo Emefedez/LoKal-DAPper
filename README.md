@@ -8,10 +8,13 @@
 Built on [lokal-music/desktop](https://github.com/lokal-music/desktop) (by [sipbuu](https://github.com/sipbuu) & [CHEYCKIT](https://github.com/CHEYCKIT), MIT) with Lite UI and Spotify PKCE flow inspired by [crmne/spotifast](https://github.com/crmne/spotifast).
 
 ## Features
-- **DAC / DAP Workspace**: auto-detects internal storage & SD cards (USB Mass Storage & MTP), hides system clutter (`Android`, `LOST.DIR`, `.DS_Store`, `._*`), parses hi-res/lossless tags, edits tags in place, deletes/renames/creates folders, deduplicates, and exports relative `.m3u` / `.m3u8` playlists.
-- **Reorganize & Smart Add**: FAT32/exFAT-safe templates with dry-run previews, ZIP archive import, existing-folder picker, and fuzzy genre/author folder matching.
-- **Spotify OAuth PKCE & Lokal Downloads**: read-only loopback PKCE (`http://127.0.0.1:8989/login`) cross-matching Liked Songs, Playlists, and Albums against your DAC & local library, with direct downloading through Lokal's Search/Download pipeline and YouTube **Songs + Videos** search.
-- **Lite UI & Fork-Safe**: optional low-overhead Lite UI mode and disabled upstream auto-updates.
+- **DAC / DAP Workspace**: auto-detects internal storage & SD cards (USB Mass Storage & MTP), hides system clutter (`Android`, `LOST.DIR`, `.DS_Store`, `._*`), parses hi-res/lossless tags, edits tags in place, deletes/renames/creates folders directly, deduplicates (including keeping playlist copies over author-folder duplicates), and exports relative `.m3u` / `.m3u8` playlists.
+- **Smart Sort, Full Library Sync & T3Code AI Autofill**: gather loose/misplaced tracks into existing artist folders without touching the rest of your layout, sync your entire downloaded local library while skipping repeats and worse-quality copies, or ask a local **T3Code** LLM (with model chooser) to autofill folder placements.
+- **Spotify OAuth PKCE, Preview & Native Lokal Downloads**: read-only loopback PKCE (`http://127.0.0.1:8989/login`) matching Liked Songs, Playlists, and Albums against your DAC & local library — preview tracks directly, download missing songs through Lokal's Search/Download pipeline (including YouTube **Songs + Videos**), sync downloaded songs in one click, or remove tracks from your DAP.
+
+![DAC Library](docs/screenshots/dac-library.png)
+![Smart Sort & Reorganize](docs/screenshots/dac-reorganize.png)
+![Spotify Sync & Native Downloads](docs/screenshots/dac-spotify.png)
 
 ## Quick Start
 ```bash

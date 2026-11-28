@@ -13,6 +13,7 @@ const {
   scanDacRoot,
   renderTemplatePath,
   planReorganize,
+  planSmartSort,
   applyReorganize,
   createFolder,
   renameEntry,
@@ -21,6 +22,7 @@ const {
   exportDacPlaylist,
   planLocalSyncToDac,
   applyLocalSyncToDac,
+  selectLocalLibraryForDacSync,
   findFuzzyFolderMatches,
   planSmartPlacement,
 } = require('../electron/dac/manager.js')
@@ -685,6 +687,8 @@ test('planSmartPlacement finds nested genre folders (Musica/Rock Español, Music
     )
     assert.deepEqual(plan.existingFolders, ['Musica', 'Musica/Rock Español', 'Musica/Rock Internacional'])
     assert.equal(plan.items[0].genreCandidates.length, 2)
+    // English artist must prefer Rock Internacional over Rock Español by default
+    assert.equal(plan.items[0].genreCandidates[0].relativePath, 'Musica/Rock Internacional')
     assert.deepEqual(
       plan.items[0].genreCandidates.map(c => c.relativePath).sort(),
       ['Musica/Rock Español', 'Musica/Rock Internacional']
@@ -704,4 +708,67 @@ test('planSmartPlacement finds nested genre folders (Musica/Rock Español, Music
     assert.equal(picked.items[0].willCreateFolder, false)
     assert.equal(picked.items[0].targetRel, 'Musica/Rock Internacional/Complicated.flac')
   })
+})
+
+test('planSmartSort gathers loose tracks into existing artist folders (Ibán -> Iban) and groups repeated loose artists (Metrika)', () => {
+  const root = path.resolve(os.tmpdir(), 'dac-smart-sort-test')
+  const fakeScan = {
+    tree: {
+      name: 'disk',
+      relativePath: '',
+      children: [
+        {
+          name: 'Musica',
+          relativePath: 'Musica',
+          children: [
+            {
+              name: 'Rap',
+              relativePath: 'Musica/Rap',
+              children: [
+                { name: 'Iban', relativePath: 'Musica/Rap/Iban', children: [] },
+                { name: 'Jaloner', relativePath: 'Musica/Rap/Jaloner', children: [] },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  }
+  const tracks = [
+    { id: '1', relativePath: 'Musica/Rap/01 - Ibán - loose.flac', folder: 'Musica/Rap', fileName: '01 - Ibán - loose.flac', artist: 'Ibán', title: 'loose' },
+    { id: '2', relativePath: 'Musica/Rap/Iban/02 - Ibán - ok.flac', folder: 'Musica/Rap/Iban', fileName: '02 - Ibán - ok.flac', artist: 'Ibán', title: 'ok' },
+    { id: '3', relativePath: 'Musica/Rap/01 - Metrika - TOTO DE LOCA.flac', folder: 'Musica/Rap', fileName: '01 - Metrika - TOTO DE LOCA.flac', artist: 'Metrika', title: 'TOTO DE LOCA' },
+    { id: '4', relativePath: 'Musica/Rap/01 - Metrika - Ya t Has Corrido_.flac', folder: 'Musica/Rap', fileName: '01 - Metrika - Ya t Has Corrido_.flac', artist: 'Metrika', title: 'Ya t Has Corrido' },
+    { id: '5', relativePath: 'Musica/Rap/02 - Roddy Ricch - The Box.flac', folder: 'Musica/Rap', fileName: '02 - Roddy Ricch - The Box.flac', artist: 'Roddy Ricch', title: 'The Box' },
+  ]
+  const plan = planSmartSort(root, tracks, fakeScan, { groupLooseMin: 2, onlyExisting: false })
+  const byFrom = new Map(plan.operations.map(op => [op.relativeFrom, op]))
+  assert.equal(plan.operations.length, 3)
+  assert.equal(plan.unchanged, 2) // Ibán already in Iban + singleton Roddy Ricch untouched
+  assert.equal(byFrom.get('Musica/Rap/01 - Ibán - loose.flac')?.relativeTo, 'Musica/Rap/Iban/01 - Ibán - loose.flac')
+  assert.equal(byFrom.get('Musica/Rap/01 - Ibán - loose.flac')?.willCreateFolder, false)
+  assert.equal(byFrom.get('Musica/Rap/01 - Metrika - TOTO DE LOCA.flac')?.relativeTo, 'Musica/Rap/Metrika/01 - Metrika - TOTO DE LOCA.flac')
+  assert.equal(byFrom.get('Musica/Rap/01 - Metrika - Ya t Has Corrido_.flac')?.relativeTo, 'Musica/Rap/Metrika/01 - Metrika - Ya t Has Corrido_.flac')
+})
+
+test('selectLocalLibraryForDacSync skips repeated and worse-quality tracks while allowing upgrades', () => {
+  const dacTracks = [
+    { relativePath: 'Musica/A.flac', artist: 'Daft Punk', title: 'Around the World', ext: '.flac', lossless: true, qualityTier: 'lossless', bitsPerSample: 16, sampleRate: 44100 },
+    { relativePath: 'Musica/B.mp3', artist: 'Linkin Park', title: 'Numb', ext: '.mp3', lossless: false, qualityTier: 'low', bitrate: 128 },
+  ]
+  const localTracks = [
+    { id: 1, file_path: '/lib/around.mp3', artist: 'Daft Punk', title: 'Around the World', bitrate: 128 }, // worse than DAC FLAC -> skip
+    { id: 2, file_path: '/lib/numb.flac', artist: 'Linkin Park', title: 'Numb', bit_depth: 24, sample_rate: 96000 }, // better than DAC MP3 -> upgrade
+    { id: 3, file_path: '/lib/new-low.mp3', artist: 'Avril Lavigne', title: 'Sk8er Boi', bitrate: 128 }, // local dup (worse)
+    { id: 4, file_path: '/lib/new-hi.flac', artist: 'Avril Lavigne', title: 'Sk8er Boi', bit_depth: 16, sample_rate: 44100 }, // local dup (winner)
+    { id: 5, file_path: 'ghost://youtube/online/abc', artist: 'Ghost', title: 'Virtual' }, // virtual -> skip
+  ]
+  const res = selectLocalLibraryForDacSync(localTracks, dacTracks)
+  assert.equal(res.stats.skippedWorseQuality, 1)
+  assert.equal(res.stats.skippedLocalDup, 1)
+  assert.equal(res.stats.skippedVirtual, 1)
+  assert.equal(res.stats.upgrades, 1)
+  assert.equal(res.tracks.length, 2)
+  assert.deepEqual(res.tracks.map(t => t.id).sort(), [2, 4])
+  assert.equal(res.tracks.find(t => t.id === 2)?.replacesDacPath, 'Musica/B.mp3')
 })

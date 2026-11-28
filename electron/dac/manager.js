@@ -447,6 +447,25 @@ function stringSimilarity(a, b) {
   return Math.max(0, 1 - prev[n] / Math.max(m, n))
 }
 
+function looksSpanishTrack(track) {
+  const sample = `${track?.title || ''} ${track?.artist || ''} ${track?.album || ''}`.trim()
+  if (!sample) return false
+  if (/[áéíóúñü¿¡]/i.test(sample)) return true
+  return /\b(?:el|la|los|las|de|del|una|que|para|con|sin|por|corazon|noche|vida|amor|todo|nada|cuando|siempre|nunca|mujer|hombre|fuego|sangre|tierra|loca|solo|sola)\b/i.test(sample)
+}
+
+function rankGenreCandidates(candidates, track) {
+  if (!Array.isArray(candidates) || candidates.length < 2) return candidates
+  const spanish = looksSpanishTrack(track)
+  const isSpanishFolder = (c) => /\b(?:español|espanol|spanish|castellano|latino|hispano)\b/i.test(`${c.name} ${c.relativePath}`)
+  const isIntlFolder = (c) => /\b(?:internacional|international|english|ingles|inglés|anglo|global|world)\b/i.test(`${c.name} ${c.relativePath}`)
+  return [...candidates].sort((a, b) => {
+    const aBonus = spanish ? (isSpanishFolder(a) ? 2 : isIntlFolder(a) ? -1 : 0) : (isIntlFolder(a) ? 2 : isSpanishFolder(a) ? -2 : 0)
+    const bBonus = spanish ? (isSpanishFolder(b) ? 2 : isIntlFolder(b) ? -1 : 0) : (isIntlFolder(b) ? 2 : isSpanishFolder(b) ? -2 : 0)
+    return bBonus - aBonus || b.score - a.score || a.relativePath.localeCompare(b.relativePath)
+  })
+}
+
 /** Collect all folder paths from a serialized folder tree node. */
 function collectTreeFolders(node, out = []) {
   if (!node) return out
@@ -525,9 +544,10 @@ async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
       }
     }
 
-    // Fuzzy-match existing genre folders (top-level or nested under e.g. Musica/)
+    // Fuzzy-match existing genre folders (top-level or nested under e.g. Musica/), preferring
+    // language-appropriate folders (e.g. English artists -> Rock Internacional, not Rock Español).
     const genreCandidates = rawGenre
-      ? findFuzzyFolderMatches(genreSearchFolders, rawGenre, { minScore: 0.72 })
+      ? rankGenreCandidates(findFuzzyFolderMatches(genreSearchFolders, rawGenre, { minScore: 0.72 }), tr)
       : []
 
     const reasons = []
@@ -598,6 +618,8 @@ async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
       availableGenres: [...existingGenres].sort(),
       chosenAuthorPath,
       chosenGenre,
+      replacesDacPath: tr.replacesDacPath || null,
+      isQualityUpgrade: Boolean(tr.isQualityUpgrade),
       reasons,
       needsReview,
       skip: Boolean(ov.skip),
@@ -656,7 +678,18 @@ async function applySmartPlacement(rootPath, plan, { onProgress } = {}) {
     })
   }
 
-  return { copied, failed, playlistResult }
+  let removedDuplicates = []
+  if (plan?.removeReplacedCopies) {
+    const toRemove = activeItems
+      .map(it => it.replacesDacPath)
+      .filter(rel => rel && !copied.some(c => c.relativeTo.toLowerCase() === String(rel).toLowerCase()))
+    if (toRemove.length) {
+      const del = await deleteEntries(resolvedRoot, [...new Set(toRemove)], { useTrash: false })
+      removedDuplicates = del.removed || []
+    }
+  }
+
+  return { copied, failed, playlistResult, removedDuplicates }
 }
 
 /**
@@ -964,6 +997,128 @@ function planReorganize(rootPath, tracks, template = DEFAULT_TEMPLATE) {
     operations,
     unchanged,
     totalScanned: (tracks || []).length,
+  }
+}
+
+/**
+ * Smartly gather misplaced or loose tracks into matching existing artist folders
+ * (e.g. loose "Ibán" -> existing "Musica/Rap/Iban") or group repeated loose tracks
+ * from the same artist inside their current parent folder (e.g. 2+ loose "Metrika"
+ * tracks in "Musica/Rap" -> "Musica/Rap/Metrika/"), preserving the rest of the DAC layout.
+ */
+function planSmartSort(rootPath, tracks = [], dacScan = null, { groupLooseMin = 2, onlyExisting = false } = {}) {
+  const resolvedRoot = path.resolve(rootPath)
+  const existingFolders = collectTreeFolders(dacScan?.tree, [])
+  const existingFoldersLower = new Set(existingFolders.map(f => f.toLowerCase()))
+  const list = Array.isArray(tracks) ? tracks : []
+
+  // Count how many tracks in each folder share the same normalized primary artist
+  // (excluding tracks already sitting inside a folder named after that artist).
+  const looseCounts = new Map() // `${folder}::${normArtist}` -> count
+  for (const tr of list) {
+    const artist = primaryArtist(tr.artist)
+    const normArtist = normalizeKey(artist)
+    if (!normArtist || normArtist === 'unknown artist') continue
+    const folder = toPosix(tr.folder || '')
+    const baseFolder = folder ? folder.split('/').pop() : ''
+    if (baseFolder && stringSimilarity(baseFolder, artist) >= 0.82) continue
+    const key = `${folder}::${normArtist}`
+    looseCounts.set(key, (looseCounts.get(key) || 0) + 1)
+  }
+
+  const usedTargets = new Set(list.map(t => toPosix(t.relativePath || '').toLowerCase()))
+  const operations = []
+  let unchanged = 0
+
+  for (const tr of list) {
+    const currentRel = toPosix(tr.relativePath || path.relative(resolvedRoot, tr.filePath))
+    const folder = toPosix(tr.folder || '')
+    const baseFolder = folder ? folder.split('/').pop() : ''
+    const fileName = tr.fileName || path.basename(currentRel)
+    const artist = primaryArtist(tr.artist)
+    const normArtist = normalizeKey(artist)
+
+    if (!normArtist || normArtist === 'unknown artist') {
+      unchanged += 1
+      continue
+    }
+
+    // Already inside a folder matching its own artist -> leave untouched
+    if (baseFolder && stringSimilarity(baseFolder, artist) >= 0.82) {
+      unchanged += 1
+      continue
+    }
+
+    // 1) Check existing folders matching this artist (prefer one under the same parent folder if present)
+    const matches = findFuzzyFolderMatches(existingFolders, artist, { minScore: 0.82 })
+      .sort((a, b) => {
+        const aSameParent = folder && (a.relativePath.startsWith(`${folder}/`) || path.posix.dirname(a.relativePath) === folder) ? 1 : 0
+        const bSameParent = folder && (b.relativePath.startsWith(`${folder}/`) || path.posix.dirname(b.relativePath) === folder) ? 1 : 0
+        return bSameParent - aSameParent || b.score - a.score || a.relativePath.localeCompare(b.relativePath)
+      })
+
+    let targetFolder = null
+    let reason = ''
+    let willCreateFolder = false
+
+    if (matches.length > 0 && matches[0].relativePath !== folder) {
+      targetFolder = matches[0].relativePath
+      reason = matches.length > 1
+        ? `Matched existing folder (${matches.map(m => m.relativePath).join(', ')})`
+        : `Existing artist folder`
+      willCreateFolder = false
+    } else if (!onlyExisting) {
+      const count = looseCounts.get(`${folder}::${normArtist}`) || 0
+      if (count >= Math.max(2, Number(groupLooseMin) || 2)) {
+        const safeArtist = sanitizeSegment(artist, 'Artist')
+        targetFolder = folder ? `${folder}/${safeArtist}` : safeArtist
+        willCreateFolder = !existingFoldersLower.has(targetFolder.toLowerCase())
+        reason = `Group ${count} loose ${artist} tracks`
+      }
+    }
+
+    if (!targetFolder || targetFolder === folder) {
+      unchanged += 1
+      continue
+    }
+
+    const baseRel = `${targetFolder}/${fileName}`
+    let targetRel = baseRel
+    let counter = 2
+    while (usedTargets.has(targetRel.toLowerCase()) && targetRel.toLowerCase() !== currentRel.toLowerCase()) {
+      const ext = path.extname(baseRel)
+      const stem = baseRel.slice(0, baseRel.length - ext.length)
+      targetRel = `${stem} (${counter++})${ext}`
+    }
+    if (targetRel === currentRel) {
+      unchanged += 1
+      continue
+    }
+    usedTargets.add(targetRel.toLowerCase())
+
+    operations.push({
+      id: tr.id || currentRel,
+      title: tr.title,
+      artist: tr.artist,
+      fileName,
+      relativeFrom: currentRel,
+      relativeTo: targetRel,
+      targetFolder,
+      from: path.join(resolvedRoot, currentRel),
+      to: path.join(resolvedRoot, targetRel),
+      size: tr.size || 0,
+      reason,
+      willCreateFolder,
+      candidates: matches,
+    })
+  }
+
+  return {
+    rootPath: resolvedRoot,
+    existingFolders: [...existingFolders].sort((a, b) => a.localeCompare(b)),
+    operations,
+    unchanged,
+    totalScanned: list.length,
   }
 }
 
@@ -1283,6 +1438,101 @@ async function applyLocalSyncToDac(rootPath, operations, { onProgress } = {}) {
   return { copied, failed }
 }
 
+/**
+ * Filter all downloaded local library tracks for syncing onto the DAC:
+ * - Deduplicates local copies (keeping the highest-quality copy per artist+title).
+ * - Skips tracks already on the DAC at equal or better quality (never copies repeats or worse quality).
+ * - Flags tracks where the local library has a strictly better quality copy (e.g. FLAC vs MP3 on DAC).
+ */
+function selectLocalLibraryForDacSync(localTracks = [], dacTracks = []) {
+  const trackQualityScore = (tr) => {
+    const fp = String(tr.file_path || tr.filePath || tr.relativePath || '')
+    const ext = path.extname(fp).toLowerCase()
+    const lossless = Boolean(tr.lossless) || LOSSLESS_EXTS.has(ext)
+    const tier = tr.qualityTier || classifyQuality({
+      ext,
+      lossless,
+      sampleRate: tr.sampleRate || tr.sample_rate,
+      bitsPerSample: tr.bitsPerSample || tr.bit_depth,
+      bitrate: tr.bitrate,
+    })
+    return qualityScore({
+      qualityTier: tier,
+      bitsPerSample: tr.bitsPerSample || tr.bit_depth || 0,
+      sampleRate: tr.sampleRate || tr.sample_rate || 0,
+      bitrate: tr.bitrate ? (tr.bitrate > 10000 ? Math.round(tr.bitrate / 1000) : Math.round(tr.bitrate)) : 0,
+    })
+  }
+
+  const keyOf = (tr) => {
+    const a = normalizeKey(primaryArtist(tr.artist))
+    const t = normalizeKey(tr.title)
+    return t ? `${a || '_'}::${t}` : ''
+  }
+
+  // Best existing quality per song on DAC
+  const dacBest = new Map()
+  for (const d of dacTracks || []) {
+    const k = keyOf(d)
+    if (!k) continue
+    const score = trackQualityScore(d)
+    const prev = dacBest.get(k)
+    if (!prev || score > prev.score) dacBest.set(k, { score, track: d })
+  }
+
+  // Best local file per song (dedupe local library keeping highest quality)
+  const localBest = new Map()
+  let skippedVirtual = 0
+  let skippedLocalDup = 0
+  for (const l of localTracks || []) {
+    const fp = String(l.file_path || l.filePath || '').trim()
+    if (!fp || /^(ghost|stream):\/\//.test(fp)) { skippedVirtual += 1; continue }
+    const k = keyOf(l)
+    if (!k) continue
+    const score = trackQualityScore(l)
+    const prev = localBest.get(k)
+    if (!prev) {
+      localBest.set(k, { score, track: l })
+    } else {
+      skippedLocalDup += 1
+      if (score > prev.score) localBest.set(k, { score, track: l })
+    }
+  }
+
+  const eligible = []
+  let skippedAlreadyOnDac = 0
+  let skippedWorseQuality = 0
+  let upgradeCount = 0
+
+  for (const [k, entry] of localBest.entries()) {
+    const onDac = dacBest.get(k)
+    if (onDac) {
+      if (entry.score <= onDac.score) {
+        if (entry.score < onDac.score) skippedWorseQuality += 1
+        else skippedAlreadyOnDac += 1
+        continue
+      }
+      upgradeCount += 1
+      eligible.push({ ...entry.track, isQualityUpgrade: true, replacesDacPath: onDac.track.relativePath })
+    } else {
+      eligible.push(entry.track)
+    }
+  }
+
+  return {
+    tracks: eligible,
+    stats: {
+      totalLocal: (localTracks || []).length,
+      eligible: eligible.length,
+      upgrades: upgradeCount,
+      skippedAlreadyOnDac,
+      skippedWorseQuality,
+      skippedLocalDup,
+      skippedVirtual,
+    },
+  }
+}
+
 module.exports = {
   DAC_AUDIO_EXTS,
   LOSSLESS_EXTS,
@@ -1298,6 +1548,7 @@ module.exports = {
   scanDacRoot,
   renderTemplatePath,
   planReorganize,
+  planSmartSort,
   applyReorganize,
   createFolder,
   renameEntry,
@@ -1307,6 +1558,7 @@ module.exports = {
   exportDacPlaylist,
   planLocalSyncToDac,
   applyLocalSyncToDac,
+  selectLocalLibraryForDacSync,
   splitAuthors,
   stringSimilarity,
   findFuzzyFolderMatches,
