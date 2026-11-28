@@ -18,8 +18,9 @@ const { jsRuntime, jsRuntimeRefused } = require('./jsRuntime')
 
 const SEARCH_URL = 'https://music.youtube.com/youtubei/v1/search?prettyPrint=false'
 const CLIENT = { clientName: 'WEB_REMIX', clientVersion: '1.20250901.03.00', hl: 'en' }
-// YouTube Music's "Songs" filter, as its own web client sends it.
+// YouTube Music's "Songs" and "Videos" filters, as its own web client sends them.
 const SONGS_PARAMS = 'EgWKAQIIAWoOEAkQAxAEEAUQChAVEA4%3D'
+const VIDEOS_PARAMS = 'EgWKAQIQAWoKEAMQBBAJEAoQBQ%3D%3D'
 const VIDEO_ID = /^[\w-]{11}$/
 const DURATION = /^(?:\d+:)?\d{1,2}:\d{2}$/
 const SEARCH_TTL_MS = 10 * 60 * 1000
@@ -167,23 +168,88 @@ async function innertubeSearch(query, params, fetchImpl) {
   }
 }
 
+function normalizeYtMode(value) {
+  return value === 'videos' || value === 'both' ? value : 'songs'
+}
+
+async function searchYouTubeVideos(q, { fetchImpl = fetch } = {}) {
+  try {
+    const { searchVideos } = require('./videoPreview')
+    const raw = await searchVideos(q, { fetchImpl })
+    const mapped = (Array.isArray(raw) ? raw : [])
+      .filter(v => v?.id && VIDEO_ID.test(v.id))
+      .map(v => ({
+        videoId: v.id,
+        title: String(v.title || '').trim(),
+        artist: String(v.channel || '').trim(),
+        artists: v.channel ? [String(v.channel).trim()] : [],
+        artistIds: [],
+        album: null,
+        albumId: null,
+        duration: v.duration || null,
+        thumbnail: `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`,
+        kind: 'video',
+        official: /vevo$|official/i.test(String(v.channel || '')),
+        url: `https://www.youtube.com/watch?v=${v.id}`,
+      }))
+    if (mapped.length) return mapped
+  } catch {}
+  return innertubeSearch(q, VIDEOS_PARAMS, fetchImpl)
+}
+
 /**
- * Songs on YouTube Music for `query`: the Songs tab, or, where YouTube Music
- * has no catalogue for the region, the songs and official videos of the
- * general search. Cached for ten minutes.
+ * Songs and/or videos on YouTube for `query`:
+ *   - 'songs' (default): YouTube Music's Songs tab (falls back to general songs/official videos).
+ *   - 'videos': regular YouTube video search (finds unofficial uploads, remixes, live cuts, beats).
+ *   - 'both': Songs + Videos merged and deduplicated by videoId.
+ * Cached for ten minutes.
  */
-async function searchSongs(query, { limit = 10, fetchImpl = fetch } = {}) {
+async function searchSongs(query, { limit = 10, fetchImpl = fetch, ytMode = 'songs' } = {}) {
   const q = String(query || '').trim()
   if (q.length < 2) return []
-  const key = q.toLowerCase()
+  const mode = normalizeYtMode(ytMode)
+  const key = `${mode}:${q.toLowerCase()}`
   const cached = searchCache.get(key)
   if (cached && Date.now() - cached.at < SEARCH_TTL_MS) return cached.results.slice(0, limit)
-  let results = await innertubeSearch(q, SONGS_PARAMS, fetchImpl)
-  if (!results.length) {
-    const all = await innertubeSearch(q, null, fetchImpl)
-    results = all.filter(r => r.kind === 'song' || r.official)
+
+  let results = []
+  if (mode === 'videos') {
+    results = await searchYouTubeVideos(q, { fetchImpl })
+  } else if (mode === 'both') {
+    const [songsRes, videosRes] = await Promise.allSettled([
+      (async () => {
+        let songs = await innertubeSearch(q, SONGS_PARAMS, fetchImpl)
+        if (!songs.length) {
+          const all = await innertubeSearch(q, null, fetchImpl)
+          songs = all.filter(r => r.kind === 'song' || r.official)
+        }
+        return songs
+      })(),
+      searchYouTubeVideos(q, { fetchImpl }),
+    ])
+    const songs = songsRes.status === 'fulfilled' ? songsRes.value : []
+    const videos = videosRes.status === 'fulfilled' ? videosRes.value : []
+    if (!songs.length && !videos.length && songsRes.status === 'rejected') throw songsRes.reason
+    const seen = new Set()
+    const merged = []
+    // Take top songs first, then interleave/append videos without duplicates so both are visible immediately.
+    const songSlice = songs.slice(0, Math.ceil(limit / 2))
+    const videoSlice = videos.slice(0, Math.ceil(limit / 2))
+    for (const item of [...songSlice, ...videoSlice, ...songs.slice(songSlice.length), ...videos.slice(videoSlice.length)]) {
+      if (!item?.videoId || seen.has(item.videoId)) continue
+      seen.add(item.videoId)
+      merged.push(item)
+    }
+    results = merged
+  } else {
+    results = await innertubeSearch(q, SONGS_PARAMS, fetchImpl)
+    if (!results.length) {
+      const all = await innertubeSearch(q, null, fetchImpl)
+      results = all.filter(r => r.kind === 'song' || r.official)
+    }
   }
-  if (searchCache.size > 100) searchCache.delete(searchCache.keys().next().value)
+
+  if (searchCache.size > 120) searchCache.delete(searchCache.keys().next().value)
   searchCache.set(key, { at: Date.now(), results })
   return results.slice(0, limit)
 }

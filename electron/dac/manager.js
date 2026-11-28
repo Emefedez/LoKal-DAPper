@@ -38,6 +38,24 @@ const RESERVED_NAMES = new Set([
   'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
 ])
 
+// OS / Android / DAP system clutter hidden by default during DAC scans.
+const IGNORED_SYSTEM_ENTRIES = new Set([
+  'android',
+  'lost.dir',
+  'system volume information',
+  '$recycle.bin',
+  '__macosx',
+  'found.000',
+  'thumbs.db',
+  'desktop.ini',
+])
+
+function isIgnoredSystemEntry(name) {
+  const raw = String(name || '')
+  if (!raw || raw.startsWith('.')) return true
+  return IGNORED_SYSTEM_ENTRIES.has(raw.toLowerCase())
+}
+
 function toPosix(relPath) {
   return String(relPath || '').split(path.sep).join('/')
 }
@@ -126,11 +144,29 @@ async function readStorageCapacity(targetPath) {
   }
 }
 
-/** Detect likely removable storage / DAC mount points across Linux, macOS, and Windows. */
+/** Detect likely removable storage / DAC mount points (internal storage + SD cards) across Linux, macOS, and Windows. */
 async function detectMountedDevices() {
   const candidates = []
   const seen = new Set()
-  const addCandidate = async (mountPath, label) => {
+
+  const inferStorageRole = async (resolvedPath, label, totalBytes) => {
+    const lower = String(label || '').toLowerCase()
+    if (/sd[-_\s]?card|microsd|tf[-_\s]?card|\bexternal\b/i.test(lower)) return 'sd'
+    if (/\binternal\b/i.test(lower)) return 'internal'
+    // Generic "disk" / unnamed FAT/exFAT removable volumes (e.g. DAP SD card LUN or card reader)
+    if (lower === 'disk' || /^sd[a-z]\d*$/i.test(lower)) return 'sd'
+    // Check for DAP markers (e.g. Snowsky/FiiO Echo Mini stores `.echo` on its SD card)
+    try {
+      const hasEcho = await fs.pathExists(path.join(resolvedPath, '.echo'))
+      if (hasEcho && totalBytes >= 16 * 1024 * 1024 * 1024) return 'sd'
+    } catch {}
+    if (/echo\s*mini|walkman|hiby|shanling|fiio|ibasso|astell|dap/i.test(lower) && totalBytes > 0 && totalBytes < 24 * 1024 * 1024 * 1024) {
+      return 'internal'
+    }
+    return 'removable'
+  }
+
+  const addCandidate = async (mountPath, label, roleHint = null) => {
     const resolved = path.resolve(mountPath)
     if (seen.has(resolved)) return
     try {
@@ -138,16 +174,20 @@ async function detectMountedDevices() {
       if (!stat.isDirectory()) return
       seen.add(resolved)
       const cap = await readStorageCapacity(resolved)
+      const name = label || path.basename(resolved) || resolved
+      const storageRole = roleHint || await inferStorageRole(resolved, name, cap.totalBytes)
       candidates.push({
         path: resolved,
-        name: label || path.basename(resolved) || resolved,
+        name,
+        storageRole,
         ...cap,
       })
     } catch {}
   }
 
   if (process.platform === 'linux') {
-    const user = os.userInfo().username
+    const info = os.userInfo()
+    const user = info.username
     const bases = [`/run/media/${user}`, `/media/${user}`, '/media', '/mnt']
     for (const base of bases) {
       let entries = []
@@ -156,6 +196,27 @@ async function detectMountedDevices() {
         if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
         if (entry.name.startsWith('.')) continue
         await addCandidate(path.join(base, entry.name), entry.name)
+      }
+    }
+    // Also surface MTP DAP mounts (often expose separate "Internal shared storage" and "SD card" roots)
+    if (typeof info.uid === 'number') {
+      const gvfsBase = `/run/user/${info.uid}/gvfs`
+      let gvfsEntries = []
+      try { gvfsEntries = await fsp.readdir(gvfsBase, { withFileTypes: true }) } catch {}
+      for (const entry of gvfsEntries) {
+        if (!entry.isDirectory() || !/^mtp:/i.test(entry.name)) continue
+        const mtpRoot = path.join(gvfsBase, entry.name)
+        let storageDirs = []
+        try { storageDirs = await fsp.readdir(mtpRoot, { withFileTypes: true }) } catch {}
+        const dirs = storageDirs.filter(d => d.isDirectory() && !d.name.startsWith('.'))
+        if (dirs.length) {
+          for (const sub of dirs) {
+            const subRole = /sd|card|external/i.test(sub.name) ? 'sd' : (/internal/i.test(sub.name) ? 'internal' : 'removable')
+            await addCandidate(path.join(mtpRoot, sub.name), sub.name, subRole)
+          }
+        } else {
+          await addCandidate(mtpRoot, entry.name)
+        }
       }
     }
   } else if (process.platform === 'darwin') {
@@ -429,7 +490,9 @@ async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
 } = {}) {
   const resolvedRoot = path.resolve(rootPath)
   const existingFolders = collectTreeFolders(dacScan?.tree, [])
-  const topLevelFolders = (dacScan?.tree?.children || []).map(c => c.relativePath)
+  const existingFoldersLower = new Set(existingFolders.map(f => f.toLowerCase()))
+  // Search both top-level and 2nd-level folders (e.g. "Musica/Rock Español") for genre folders
+  const genreSearchFolders = existingFolders.filter(rel => rel.split('/').length <= 2)
   const existingGenres = new Set()
   for (const t of dacScan?.tracks || []) {
     if (t.genre) existingGenres.add(t.genre)
@@ -462,32 +525,32 @@ async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
       }
     }
 
-    // Fuzzy-match existing genre folders when genre nesting is enabled
+    // Fuzzy-match existing genre folders (top-level or nested under e.g. Musica/)
     const genreCandidates = rawGenre
-      ? findFuzzyFolderMatches(topLevelFolders, rawGenre, { minScore: 0.75 })
+      ? findFuzzyFolderMatches(genreSearchFolders, rawGenre, { minScore: 0.72 })
       : []
 
     const reasons = []
     if (placementMode !== 'playlist') {
       if (authorCandidates.length > 1) {
-        reasons.push(`Multiple matching author folders found (${authorCandidates.map(c => c.name).join(', ')})`)
+        reasons.push(`Multiple matching author folders found (${authorCandidates.map(c => c.relativePath).join(', ')})`)
       }
       if (authors.length > 1) {
         reasons.push(`Multiple authors (${authors.join(', ')})`)
       }
       if (useGenreFolders) {
         if (!rawGenre) reasons.push('No genre tag — choose a genre folder or leave ungrouped')
-        else if (genreCandidates.length > 1) reasons.push(`Multiple matching genre folders (${genreCandidates.map(c => c.name).join(', ')})`)
+        else if (genreCandidates.length > 1) reasons.push(`Multiple matching genre folders (${genreCandidates.map(c => c.relativePath).join(', ')})`)
       }
     }
 
     const chosenGenre = ov.genreFolder !== undefined
       ? String(ov.genreFolder || '').trim()
-      : (useGenreFolders ? (genreCandidates[0]?.name || (rawGenre ? sanitizeSegment(rawGenre) : '')) : '')
+      : (useGenreFolders ? (genreCandidates[0]?.relativePath || (rawGenre ? sanitizeSegment(rawGenre) : '')) : '')
 
     const chosenAuthorPath = ov.authorFolder !== undefined
       ? String(ov.authorFolder || '').trim()
-      : (authorCandidates[0]?.relativePath || (chosenGenre ? `${sanitizeSegment(chosenGenre)}/${sanitizeSegment(primary)}` : sanitizeSegment(primary)))
+      : (authorCandidates[0]?.relativePath || (chosenGenre ? `${chosenGenre}/${sanitizeSegment(primary)}` : sanitizeSegment(primary)))
 
     const ext = path.extname(sourcePath || tr.relativePath || '.flac').toLowerCase() || '.flac'
     const trackNum = Number(tr.track_num ?? tr.trackNo)
@@ -515,7 +578,8 @@ async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
     const needsReview = reasons.length > 0 && ov.authorFolder === undefined && ov.genreFolder === undefined
     if (needsReview) needsUserChoiceCount += 1
 
-    const willCreateFolder = !existingFolders.includes(path.dirname(targetRel))
+    const targetDir = toPosix(path.dirname(targetRel))
+    const willCreateFolder = targetDir !== '.' && Boolean(targetDir) && !existingFoldersLower.has(targetDir.toLowerCase())
 
     items.push({
       itemKey,
@@ -547,6 +611,7 @@ async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
     useGenreFolders,
     playlistName,
     playlistDir,
+    existingFolders: [...existingFolders].sort((a, b) => a.localeCompare(b)),
     items,
     needsUserChoiceCount,
     bytesNeeded,
@@ -606,6 +671,8 @@ async function stageAudioArchive(zipPath, { parseFile } = {}) {
   let extracted = 0
   for (const entry of zip.getEntries()) {
     if (entry.isDirectory) continue
+    const rawParts = toPosix(entry.entryName).split('/').filter(Boolean)
+    if (rawParts.some(part => isIgnoredSystemEntry(part))) continue
     const ext = path.extname(entry.entryName).toLowerCase()
     if (!DAC_AUDIO_EXTS.has(ext) && !COVER_FILENAMES.has(path.basename(entry.entryName).toLowerCase())) continue
     // Prevent zip-slip traversal
@@ -629,7 +696,7 @@ async function stageAudioArchive(zipPath, { parseFile } = {}) {
  * Scan a DAC folder recursively, extracting technical audio metadata and folder structure.
  * `parseFile` can be injected for unit tests.
  */
-async function scanDacRoot(rootPath, { parseFile, onProgress } = {}) {
+async function scanDacRoot(rootPath, { parseFile, onProgress, includeSystem = false } = {}) {
   const resolvedRoot = path.resolve(rootPath)
   if (!(await fs.pathExists(resolvedRoot))) {
     throw new Error(`DAC folder does not exist: ${resolvedRoot}`)
@@ -659,7 +726,7 @@ async function scanDacRoot(rootPath, { parseFile, onProgress } = {}) {
     try { entries = await fsp.readdir(dir, { withFileTypes: true }) } catch { continue }
     const relDir = toPosix(path.relative(resolvedRoot, dir))
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name === 'System Volume Information' || entry.name === '$RECYCLE.BIN') continue
+      if (!includeSystem && isIgnoredSystemEntry(entry.name)) continue
       const full = path.join(dir, entry.name)
       if (entry.isDirectory()) {
         pending.push(full)
@@ -909,6 +976,10 @@ async function pruneEmptyFolders(rootPath, { dryRun = false } = {}) {
     try { entries = await fsp.readdir(dir, { withFileTypes: true }) } catch { return false }
     let remaining = 0
     for (const entry of entries) {
+      if (isIgnoredSystemEntry(entry.name)) {
+        remaining += 1
+        continue
+      }
       const full = path.join(dir, entry.name)
       if (entry.isDirectory()) {
         const subEmpty = await walk(full)
@@ -1215,6 +1286,8 @@ async function applyLocalSyncToDac(rootPath, operations, { onProgress } = {}) {
 module.exports = {
   DAC_AUDIO_EXTS,
   LOSSLESS_EXTS,
+  IGNORED_SYSTEM_ENTRIES,
+  isIgnoredSystemEntry,
   DEFAULT_TEMPLATE,
   TEMPLATE_PRESETS,
   normalizeKey,

@@ -38,6 +38,12 @@ import { showToast } from './Toaster'
 let atmosRequestSerial = 0
 const DEBOUNCE_MS = 450
 const PROVIDER_KEY = 'lokal-online-provider'
+const YT_MODE_KEY = 'lokal-yt-search-mode'
+const YT_SEARCH_MODES = [
+  ['both', 'Songs + Videos'],
+  ['songs', 'Songs'],
+  ['videos', 'Videos'],
+]
 // Built-in sources; installed addons are added from the backend (online:providers).
 const BUILT_IN = DEFAULT_SEARCH_SOURCES
 
@@ -49,6 +55,14 @@ function fmtDuration(seconds) {
 
 function storedProvider() {
   try { return localStorage.getItem(PROVIDER_KEY) || 'yt' } catch { return 'yt' }
+}
+
+function storedYtMode() {
+  try {
+    const saved = localStorage.getItem(YT_MODE_KEY)
+    if (saved === 'songs' || saved === 'videos' || saved === 'both') return saved
+    return 'both'
+  } catch { return 'both' }
 }
 
 /** The sources to switch between (refreshed when addons change in Settings). */
@@ -85,6 +99,11 @@ export default function OnlineResults({ query, soulseekFor = null, findOn = null
   const loaded = useProviders()
   const providers = orderedFindOnSources(loaded)
   const [chosen, setProvider] = useState(storedProvider)
+  const [ytMode, setYtModeState] = useState(storedYtMode)
+  const chooseYtMode = (mode) => {
+    setYtModeState(mode)
+    try { localStorage.setItem(YT_MODE_KEY, mode) } catch {}
+  }
   const sourceRequest = findOn || (soulseekFor ? { ...soulseekFor, provider: 'slsk' } : null)
   const [requestedProvider, setRequestedProvider] = useState(() => sourceRequest?.provider || null)
   useEffect(() => {
@@ -116,7 +135,7 @@ export default function OnlineResults({ query, soulseekFor = null, findOn = null
     setResults([])
     const t = setTimeout(async () => {
       let res
-      try { res = await api.onlineSearch(q, provider) } catch (e) { res = { error: e.message } }
+      try { res = await (provider === 'yt' ? api.onlineSearch(q, provider, { ytMode }) : api.onlineSearch(q, provider)) } catch (e) { res = { error: e.message } }
       if (seq !== seqRef.current) return
       const rows = Array.isArray(res?.results) ? res.results : []
       setResults(rows)
@@ -151,7 +170,7 @@ export default function OnlineResults({ query, soulseekFor = null, findOn = null
       setLoading(false)
     }, DEBOUNCE_MS)
     return () => clearTimeout(t)
-  }, [q, provider, soulseek])
+  }, [q, provider, soulseek, ytMode])
 
   if (q.length < 2) return null
 
@@ -303,6 +322,21 @@ export default function OnlineResults({ query, soulseekFor = null, findOn = null
               </button>
             ))}
           </div>
+          {provider === 'yt' && (
+            <div role="group" aria-label={t('YouTube search type')} className="inline-flex items-center gap-0.5 rounded-full border border-border/80 bg-elevated/40 p-0.5">
+              {YT_SEARCH_MODES.map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={ytMode === mode}
+                  onClick={() => chooseYtMode(mode)}
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${ytMode === mode ? 'bg-accent/20 text-accent' : 'text-muted hover:text-text'}`}
+                >
+                  {t(label)}
+                </button>
+              ))}
+            </div>
+          )}
           {loading && !soulseek && <span role="status" aria-label={t('Searching…')} className="w-3 h-3 border-2 border-accent/30 border-t-accent rounded-full animate-spin" />}
         </div>
       </div>

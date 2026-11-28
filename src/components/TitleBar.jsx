@@ -26,7 +26,7 @@ export default function TitleBar() {
     >
       <div className="flex min-w-0 items-center gap-1">
         {/* A narrow window keeps the buttons, not the name. */}
-        <span className="mr-2 hidden min-w-0 truncate font-display text-xs text-muted tracking-widest uppercase sm:inline">{t("Lokal Music")}</span>
+        <span className="mr-2 hidden min-w-0 truncate font-display text-xs text-muted tracking-widest sm:inline">LOKAL DAPper</span>
         <button
           type="button"
           data-tour="settings"

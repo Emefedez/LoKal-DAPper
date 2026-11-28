@@ -473,8 +473,8 @@ export const api = {
   downloadYT: (url, o) => isE() ? el().downloadYT(url, o) : apiFetch('/download', { method:'POST', body:{url,...o} }),
   // Online results (YouTube Music 'yt', SoundCloud 'sc'), streamed with the user's yt-dlp.
   onlineSearch: (q, provider = 'yt', options = {}) => isE()
-    ? el().onlineSearch(q, provider, { automatic: options.automatic === true })
-    : apiFetch(`/online/search?${new URLSearchParams({ q, provider })}`),
+    ? el().onlineSearch(q, provider, { automatic: options.automatic === true, ytMode: options.ytMode })
+    : apiFetch(`/online/search?${new URLSearchParams({ q, provider, ...(options.ytMode ? { ytMode: options.ytMode } : {}) })}`),
   globalCatalogueSearch: (q, options = {}) => isE() ? el().globalCatalogueSearch(q, options) : apiFetch(`/online/global?${new URLSearchParams({ q, ...options })}`),
   catalogueArtistDetails: options => isE() ? el().catalogueArtistDetails(options) : apiFetch('/online/catalogue-artist-details', { method: 'POST', body: options }),
   catalogueAlbumDetails: options => isE() ? el().catalogueAlbumDetails(options) : apiFetch('/online/catalogue-album-details', { method: 'POST', body: options }),

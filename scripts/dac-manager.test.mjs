@@ -630,3 +630,78 @@ test('planSmartPlacement detects fuzzy duplicate author folders (Sweet Pain vs s
     await fsp.rm(root, { recursive: true, force: true })
   }
 })
+
+test('scanDacRoot hides Android, LOST.DIR, .DS_Store, ._* and __MACOSX by default, and deleteEntries removes non-empty folders', async () => {
+  await withTempDir('lokal-dac-sys-', async (root) => {
+    await writeDummyFile(path.join(root, 'Musica', '01 - Real Track.flac'), 'real-audio')
+    await writeDummyFile(path.join(root, 'Android', 'data', 'junk.mp3'), 'android-junk')
+    await writeDummyFile(path.join(root, 'LOST.DIR', '12345.mp3'), 'lost-dir-junk')
+    await writeDummyFile(path.join(root, '.DS_Store'), 'mac-finder')
+    await writeDummyFile(path.join(root, 'Musica', '._01 - Real Track.flac'), 'appledouble')
+    await writeDummyFile(path.join(root, '__MACOSX', 'ghost.flac'), 'macosx')
+    await writeDummyFile(path.join(root, 'System Volume Information', 'WPSettings.dat'), 'win')
+    await fsp.mkdir(path.join(root, 'ToDelete', 'Sub'), { recursive: true })
+    await writeDummyFile(path.join(root, 'ToDelete', 'Sub', 'bye.mp3'), 'bye')
+
+    const scan = await scanDacRoot(root, { parseFile: async () => ({}) })
+    const topFolders = scan.tree.children.map(c => c.name)
+    assert.deepEqual(topFolders, ['Musica', 'ToDelete'])
+    assert.equal(scan.tracks.length, 2)
+
+    const del = await deleteEntries(root, ['ToDelete'], { useTrash: false })
+    assert.deepEqual(del.removed, ['ToDelete'])
+    assert.equal(del.failed.length, 0)
+    assert.equal(fs.existsSync(path.join(root, 'ToDelete')), false)
+  })
+})
+
+test('planSmartPlacement finds nested genre folders (Musica/Rock Español, Musica/Rock Internacional) and respects existing folder override without creating a new folder', async () => {
+  await withTempDir('dac-smart-genre-', async (root) => {
+    const localSrc = path.join(root, '_avril.flac')
+    await fsp.writeFile(localSrc, Buffer.alloc(512))
+    const fakeScan = {
+      tree: {
+        name: 'disk',
+        relativePath: '',
+        children: [
+          {
+            name: 'Musica',
+            relativePath: 'Musica',
+            children: [
+              { name: 'Rock Español', relativePath: 'Musica/Rock Español', children: [] },
+              { name: 'Rock Internacional', relativePath: 'Musica/Rock Internacional', children: [] },
+            ],
+          },
+        ],
+      },
+      tracks: [],
+    }
+
+    const plan = await planSmartPlacement(
+      root,
+      [{ id: 'av1', title: 'Complicated', artist: 'Avril Lavigne', genre: 'Rock', file_path: localSrc }],
+      fakeScan,
+      { placementMode: 'author', useGenreFolders: true }
+    )
+    assert.deepEqual(plan.existingFolders, ['Musica', 'Musica/Rock Español', 'Musica/Rock Internacional'])
+    assert.equal(plan.items[0].genreCandidates.length, 2)
+    assert.deepEqual(
+      plan.items[0].genreCandidates.map(c => c.relativePath).sort(),
+      ['Musica/Rock Español', 'Musica/Rock Internacional']
+    )
+
+    // Choosing an existing folder directly does not create a new folder
+    const picked = await planSmartPlacement(
+      root,
+      [{ id: 'av1', title: 'Complicated', artist: 'Avril Lavigne', genre: 'Rock', file_path: localSrc }],
+      fakeScan,
+      {
+        placementMode: 'author',
+        useGenreFolders: true,
+        overrides: { av1: { authorFolder: 'Musica/Rock Internacional' } },
+      }
+    )
+    assert.equal(picked.items[0].willCreateFolder, false)
+    assert.equal(picked.items[0].targetRel, 'Musica/Rock Internacional/Complicated.flac')
+  })
+})

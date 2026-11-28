@@ -205,7 +205,7 @@ contextBridge.exposeInMainWorld('electron', {
 
   
   downloadYT: (url, opts) => invoke('downloader:download', url, opts),
-  onlineSearch: (query, provider, options) => invoke('online:search', query, provider, { automatic: options?.automatic === true }),
+  onlineSearch: (query, provider, options) => invoke('online:search', query, provider, { automatic: options?.automatic === true, ytMode: options?.ytMode }),
   globalCatalogueSearch: (query, options) => invoke('online:globalSearch', query, options),
   catalogueArtistDetails: options => invoke('online:catalogueArtistDetails', options),
   catalogueAlbumDetails: options => invoke('online:catalogueAlbumDetails', options),

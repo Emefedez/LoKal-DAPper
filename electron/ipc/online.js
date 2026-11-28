@@ -110,6 +110,7 @@ async function search(query, provider = 'yt', options = {}) {
     const result = await sources.search(sources.providerOf(provider) ? provider : 'yt', query, {
       db: getDB(), ytdlp: findYtDlp(), fetchImpl: auth.fetchImpl,
       fallbackSearch: youtubeFallback, addonTimeoutMs, onDiagnostic,
+      ytMode: options?.ytMode,
     })
     onDiagnostic?.({ event: 'search-finished', count: result?.results?.length || 0,
       withArtwork: result?.results?.filter(track => !!track.thumbnail).length || 0,
@@ -220,7 +221,7 @@ function registerOnlineHandlers(ipcMain) {
       return result.changes > 0
     } catch { return false }
   })
-  ipcMain.handle('online:signIn', (event, options) => accountSession.signIn({ mode: options?.mode || 'embedded', onProgress: status => { if (!event.sender.isDestroyed()) event.sender.send('online:signInStatus', status) } }))
+  ipcMain.handle('online:signIn', (event, options) => accountSession.signIn({ mode: options?.mode || 'browser', onProgress: status => { if (!event.sender.isDestroyed()) event.sender.send('online:signInStatus', status) } }))
   ipcMain.handle('online:cancelSignIn', () => accountSession.cancelSignIn())
   ipcMain.handle('online:disconnect', () => accountSession.disconnect())
   ipcMain.handle('online:catalogue', (_, options) => {

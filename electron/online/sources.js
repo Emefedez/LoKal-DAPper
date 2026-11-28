@@ -51,13 +51,14 @@ function fromYouTube(r) {
  * YouTube search through yt-dlp if YouTube Music can't be reached.
  * @param fallbackSearch (query) => Promise<results in the yt shape>, optional
  */
-async function search(provider, query, { db, ytdlp, fetchImpl, fallbackSearch, limit = 10, addonTimeoutMs, onDiagnostic } = {}) {
+async function search(provider, query, { db, ytdlp, fetchImpl, fallbackSearch, limit = 10, addonTimeoutMs, onDiagnostic, ytMode = 'songs' } = {}) {
   const key = addons.keyOfProvider(provider)
   if (key) return { results: await addons.search(db, key, query, { fetchImpl, limit: 20, timeoutMs: addonTimeoutMs, onDiagnostic }) }
   if (provider === 'sc') return { results: await sc.searchTracks(query, { ytdlp, limit }) }
   if (provider === 'mono') return { results: await mono.searchTracks(query, { limit, fetchImpl }) }
+  const ytLimit = ytMode === 'both' ? Math.max(limit, 20) : limit
   try {
-    return { results: (await yt.searchSongs(query, { limit, fetchImpl })).map(fromYouTube) }
+    return { results: (await yt.searchSongs(query, { limit: ytLimit, fetchImpl, ytMode })).map(fromYouTube) }
   } catch (e) {
     if (!fallbackSearch) throw e
     return { fallback: true, results: (await fallbackSearch(query)).map(fromYouTube) }
