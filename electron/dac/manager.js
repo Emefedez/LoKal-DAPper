@@ -1436,7 +1436,12 @@ async function planLocalSyncToDac(rootPath, localTracks, dacTracks = [], templat
   const skipped = []
   let bytesNeeded = 0
 
-  for (const track of localTracks || []) {
+  const orderedLocal = [...(localTracks || [])]
+    .map((track, idx) => ({ track, idx, score: placementQualityScore(track) }))
+    .sort((a, b) => (b.score - a.score) || (a.idx - b.idx))
+    .map(entry => entry.track)
+
+  for (const track of orderedLocal) {
     const sourcePath = String(track.file_path || track.filePath || '').trim()
     if (!sourcePath || /^(ghost|stream):\/\//.test(sourcePath)) {
       skipped.push({ title: track.title, artist: track.artist, reason: 'Not a local audio file' })

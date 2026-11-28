@@ -11,6 +11,8 @@ import { useDownloads } from '../store/downloads'
 import { showLoadingToast, showToast } from '../components/Toaster'
 import { usePageReady } from '../pageCache'
 import { buildFindOnRequest } from '../findOnSources'
+import { collectQualityUpgradeTracks } from '../qualityBulk'
+import { openLosslessMany } from '../quality'
 import { downloadMissingProviderTracks, ghostDownloadMessage } from '../ghostDownloads'
 import { playOnline } from '../onlineActions'
 
@@ -695,6 +697,17 @@ export default function DacManager() {
     }
   }, [smartPlan, section, t3Providers.length, t3LoadingModels, t3Error, refreshT3Models])
 
+  // Replace lossy / fake-lossless files with the least lossy copy found
+  // (Monochrome, addons) before they go to the DAP; the dialog asks first.
+  const handleUpgradeBeforeSync = async () => {
+    showToast('Looking for lossy songs in your library…')
+    try {
+      const eligible = await collectQualityUpgradeTracks(api.qualityList, 'upgradable')
+      if (!eligible?.length) { showToast('No songs in your library need a lossless upgrade.'); return }
+      openLosslessMany(eligible)
+    } catch (error) { showToast(error?.message || 'Could not load songs for lossless upgrades.') }
+  }
+
   const handleSyncFullLocalLibrary = async () => {
     if (!config.rootPath) { showToast('Select a DAC storage folder first.'); return }
     const res = await api.dacPrepareFullLibrarySync({ rootPath: config.rootPath })
@@ -1295,6 +1308,11 @@ export default function DacManager() {
               title="Sync your entire downloaded Lokal library onto the DAP (skips duplicates and worse-quality copies)"
               className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/15 px-3 py-1.5 text-xs font-medium text-accent transition-colors hover:bg-accent/25 disabled:opacity-40">
               <Upload size={13} /> Sync Local Library
+            </button>
+            <button type="button" onClick={handleUpgradeBeforeSync}
+              title="Find lossless copies of your lossy songs (Monochrome, addons) so the DAP gets the least lossy version"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-elevated/50 px-3 py-1.5 text-xs text-text transition-colors hover:bg-card">
+              <Download size={13} /> Upgrade lossy songs
             </button>
             <button type="button" onClick={handleImportZip} disabled={!config.rootPath}
               className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-elevated/50 px-3 py-1.5 text-xs text-text transition-colors hover:bg-card disabled:opacity-40">

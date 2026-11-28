@@ -21,11 +21,14 @@ export function rankReplacements(track, items) {
   return items.filter(item => !item.preview && !lossy(item) && score(item) >= 5).sort((a, b) => score(b) - score(a))
 }
 
-/** The addon sources that can be searched now, and those that need setting up first. */
+/** The sources (Monochrome, then addons) that can be searched now, and those that need setting up first. */
 export async function replacementSources(client) {
   const providers = await Promise.resolve(client.onlineProviders?.()).catch(() => null)
-  const addons = (Array.isArray(providers) ? providers : []).filter(provider => provider.addon)
-  return { usable: addons.filter(provider => !provider.needsSetup), setup: addons.filter(provider => provider.needsSetup) }
+  const list = Array.isArray(providers) ? providers : []
+  const addons = list.filter(provider => provider.addon)
+  // Monochrome serves lossless FLAC and needs no setup: always searched first.
+  const mono = list.filter(provider => provider.id === 'mono')
+  return { usable: [...mono, ...addons.filter(provider => !provider.needsSetup)], setup: addons.filter(provider => provider.needsSetup) }
 }
 
 /** Each source's best matches for the song: [{ source, items, error? }]. */

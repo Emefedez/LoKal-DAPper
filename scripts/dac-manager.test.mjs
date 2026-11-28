@@ -813,3 +813,18 @@ test('planSmartPlacement skips songs already on the DAC by default and lets over
   const forced = await planSmartPlacement(root, locals, dacScan, { overrides: { a: { skip: false } } })
   assert.equal(forced.items.find(i => i.itemKey === 'a').skip, false)
 })
+
+test('planLocalSyncToDac picks the least lossy local variant when duplicates exist', async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'dac-sync-best-'))
+  const srcDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'dac-src-best-'))
+  const mp3Path = path.join(srcDir, 'song.mp3')
+  const flacPath = path.join(srcDir, 'song.flac')
+  await fsp.writeFile(mp3Path, 'mp3')
+  await fsp.writeFile(flacPath, 'flac')
+  const plan = await planLocalSyncToDac(root, [
+    { id: 'mp3', title: 'Track One', artist: 'Artist', file_path: mp3Path, bitrate: 320 },
+    { id: 'flac', title: 'Track One', artist: 'Artist', file_path: flacPath, lossless: 1, sample_rate: 44100, bit_depth: 16 },
+  ], [])
+  assert.equal(plan.operations.length, 1)
+  assert.equal(plan.operations[0].sourcePath, flacPath)
+})
