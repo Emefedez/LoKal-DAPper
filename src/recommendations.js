@@ -208,6 +208,25 @@ export async function playbackSources(client = api, timeoutMs = 15000) {
   return orderedPlaybackSources(settings?.playback_search_order, Array.isArray(available) && available.length ? available : DEFAULT_PLAYBACK_SOURCES)
 }
 
+/** Sources for downloads: least lossy first (Monochrome is lossless, addons
+ * usually serve hi-res, SoundCloud and YouTube are lossy). */
+const DOWNLOAD_TIER = id => id === 'mono' ? 0 : id === 'yt' ? 3 : id === 'sc' ? 2 : 1
+export function sortDownloadSources(sources) {
+  return (Array.isArray(sources) ? sources : [])
+    .map((source, i) => ({ source, i }))
+    .sort((a, b) => DOWNLOAD_TIER(a.source.id) - DOWNLOAD_TIER(b.source.id) || a.i - b.i)
+    .map(x => x.source)
+}
+
+/** An order the user chose in Settings is kept; otherwise lossless sources lead. */
+export async function downloadSources(client = api, timeoutMs = 15000) {
+  const settings = await timed(() => client.getSettings(), timeoutMs).catch(() => ({}))
+  let saved = settings?.playback_search_order
+  if (typeof saved === 'string') { try { saved = JSON.parse(saved) } catch { saved = [] } }
+  const sources = await playbackSources(client, timeoutMs)
+  return Array.isArray(saved) && saved.length ? sources : sortDownloadSources(sources)
+}
+
 export const playableRecommendation = track => !!(track?.id && track.file_path && !track.preview && isPlayable(track))
 
 export function playbackFallbackMessage({ candidate, source, nextSource, reason, detail }) {

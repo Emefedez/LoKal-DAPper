@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { playbackSources } from '../recommendations'
+import { downloadSources } from '../recommendations'
 import { useTranslation } from '../i18n'
 
 /** Manual searches use the same enabled sources as playlist downloads. */
@@ -10,7 +10,7 @@ export function useGhostDownloadSources(open) {
   useEffect(() => {
     if (!open) return
     let current = true
-    playbackSources().then(items => {
+    downloadSources().then(items => {
       if (!current) return
       setSources(items)
       setSource(previous => items.some(item => item.id === previous) ? previous : items[0]?.id || '')

@@ -7,7 +7,7 @@
 import { api } from './api.js'
 import { downloadBatchCurrent } from './downloadCancellation.js'
 import { isGhostTrack, saveToLibrary, streamRef, isAddonProvider, missingTrackCanRedownload } from './onlineTracks.js'
-import { mapLimited, playbackSources, resolveRecommendationTracks, songKey } from './recommendations.js'
+import { mapLimited, downloadSources, resolveRecommendationTracks, songKey } from './recommendations.js'
 
 async function ownedCopies(candidates, client, isCurrent) {
   if (typeof client.findOwnedTracks !== 'function') return []
@@ -31,7 +31,7 @@ export async function downloadGhostSongs(ghosts, { client = api, save = saveToLi
   const result = { started: 0, existing: 0, failed: 0, notFound: 0 }
   if (!list.length) return result
   const owned = await ownedCopies(list, client, isCurrent)
-  const sources = await playbackSources(client)
+  const sources = await downloadSources(client)
   let done = 0
   const tally = (response) => {
     if (response?.cancelled) return
@@ -266,7 +266,7 @@ export async function downloadMissingProviderTracks(tracks, { client = api, save
   const result = { started: 0, existing: 0, failed: 0, notFound: 0 }
   if (!unique.length || !isCurrent()) return result
   const owned = await ownedCopies(unique, client, isCurrent)
-  const sources = await playbackSources(client)
+  const sources = await downloadSources(client)
   let done = 0
   await mapLimited(unique, async (candidate, index) => {
     if (!isCurrent()) return
