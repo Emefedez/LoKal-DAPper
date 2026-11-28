@@ -523,6 +523,7 @@ class DownloadManager {
       retryTimer: null,
       retryAt: null,
       withoutCookies: false,
+      withoutThumbnail: false,
       post: Promise.resolve(),
       sourceRef: jobSourceRef(kind, url, opts),
       lastEmit: 0,
@@ -877,7 +878,7 @@ class DownloadManager {
     }
     this.update(job, {
       status: 'queued', message: 'Queued', error: null, progress: 0, speed: null, eta: null,
-      attempt: 0, finishedAt: null, retryAt: null, withoutCookies: false, stop: null, seen: false,
+      attempt: 0, finishedAt: null, retryAt: null, withoutCookies: false, withoutThumbnail: false, stop: null, seen: false,
       processingError: null, libraryFailures: 0,
       triedToolUpdate: false, triedClients: false, extraArgs: null, waitingForTools: false, removed: false,
     }, { persist: true })
@@ -1072,7 +1073,7 @@ class DownloadManager {
     }
 
     const downloadUrl = job.musicPlaylistFallbackUrl || job.url
-    const { args, cookies, spawnOptions } = buildArgs({ kind: job.kind, url: downloadUrl, outputDir, settings, ffmpeg, format, archivePath, withoutCookies: job.withoutCookies, extraArgs: job.extraArgs || [], addonSource: job.opts?.addonSource, batchFile: job.musicPlaylistBatchFile || null, playlistTitle: musicPlaylistId && !job.musicPlaylistFallback ? job.musicPlaylistTitle || job.title : null })
+    const { args, cookies, spawnOptions } = buildArgs({ kind: job.kind, url: downloadUrl, outputDir, settings, ffmpeg, format, archivePath, withoutCookies: job.withoutCookies, withoutThumbnail: job.withoutThumbnail, extraArgs: job.extraArgs || [], addonSource: job.opts?.addonSource, batchFile: job.musicPlaylistBatchFile || null, playlistTitle: musicPlaylistId && !job.musicPlaylistFallback ? job.musicPlaylistTitle || job.title : null })
     job.cookies = cookies
     job.errorLines = []
     job.outputLines.push(...cookies.notes)
@@ -1889,6 +1890,14 @@ class DownloadManager {
       job.outputLines.push(markUnreadable(job.cookies.usedBrowser))
       job.withoutCookies = true
       this.update(job, { status: 'queued', message: 'Retrying without cookies...' }, { persist: true })
+      return
+    }
+
+    // Missing Python mutagen / AtomicParsley for --embed-thumbnail: retry immediately without it.
+    if (!err && !job.withoutThumbnail && !partial && /\bmutagen\b.*not found|atomicparsley/i.test(text)) {
+      job.withoutThumbnail = true
+      job.outputLines.push('[Lokal] yt-dlp could not embed thumbnail (missing mutagen); retrying without thumbnail embedding.')
+      this.update(job, { status: 'queued', message: 'Retrying without thumbnail embed...' }, { persist: true })
       return
     }
 

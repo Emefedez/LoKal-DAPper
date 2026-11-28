@@ -99,12 +99,12 @@ function isYouTubeMusicPlaylist(value) {
 /**
  * @returns {{ args: string[], cookies: { args, notes, usedBrowser } }}
  */
-function buildArgs({ kind, url, outputDir, settings, ffmpeg, format, archivePath, withoutCookies, extraArgs = [], addonSource = false, batchFile = null, playlistTitle = null }) {
+function buildArgs({ kind, url, outputDir, settings, ffmpeg, format, archivePath, withoutCookies, withoutThumbnail = false, extraArgs = [], addonSource = false, batchFile = null, playlistTitle = null }) {
   const cookies = cookieArgs(settings, { withoutCookies, url })
   const directAudio = !!addonSource && !isYouTube(url) && !isSoundCloud(url)
   const args = [
     ...audioArgs({ ...format, directAudio }),
-    ...(directAudio ? [] : ['--embed-thumbnail', '--embed-metadata']),
+    ...(directAudio ? [] : withoutThumbnail ? ['--embed-metadata'] : ['--embed-thumbnail', '--embed-metadata']),
     // What the video said about itself, before our metadata rewrites, printed
     // just ahead of the path so each file can be matched to its own details.
     // (`artists` is the source's own credit list, e.g. SoundCloud's publisher
