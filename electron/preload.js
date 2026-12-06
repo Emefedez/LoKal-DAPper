@@ -299,6 +299,10 @@ contextBridge.exposeInMainWorld('electron', {
   spotifyPlaylist: (uri, force) => invoke('spotify:playlist', uri, force),
   spotifyRecentlyPlayed: (force) => invoke('spotify:recentlyPlayed', force),
   // DAC / portable player storage manager (electron/ipc/dac.js)
+  dacEchoPodRelease: (payload) => invoke('dac:echoPodRelease', payload),
+  dacEchoPodUpdate: (payload) => invoke('dac:echoPodUpdate', payload),
+  dacEchoPodIndex: (payload) => invoke('dac:echoPodIndex', payload),
+  dacEject: (payload) => invoke('dac:eject', payload),
   dacDetectDevices: () => invoke('dac:detectDevices'),
   dacGetConfig: () => invoke('dac:getConfig'),
   dacSetConfig: (patch) => invoke('dac:setConfig', patch),
@@ -316,6 +320,7 @@ contextBridge.exposeInMainWorld('electron', {
   dacApplySyncLocal: (payload) => invoke('dac:applySyncLocal', payload),
   dacPlanSmartPlacement: (payload) => invoke('dac:planSmartPlacement', payload),
   dacApplySmartPlacement: (payload) => invoke('dac:applySmartPlacement', payload),
+  dacDiscardStage: (payload) => invoke('dac:discardStage', payload),
   dacStageZip: () => invoke('dac:stageZip'),
   dacPrepareFullLibrarySync: (payload) => invoke('dac:prepareFullLibrarySync', payload),
   dacT3ListModels: () => invoke('dac:t3ListModels'),

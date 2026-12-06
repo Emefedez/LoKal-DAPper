@@ -82,6 +82,15 @@ jobs:
           node-version: '24'
           cache: 'npm'
 
+      - name: Set up Python for bundled echo-sync
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build bundled echo-sync
+        shell: bash
+        run: npm run build:echo-sync
+
       - name: Apply the selected package version
         shell: bash
         env:

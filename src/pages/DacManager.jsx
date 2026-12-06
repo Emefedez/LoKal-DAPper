@@ -6,6 +6,7 @@ import {
   RefreshCw, Search, ShieldCheck, Sparkles, Trash2, Upload, Wand2, X,
 } from 'lucide-react'
 import { api } from '../api'
+import EchoPodPanel from '../components/EchoPodPanel'
 import { usePlayerStore } from '../store/player'
 import { useDownloads } from '../store/downloads'
 import { showLoadingToast, showToast } from '../components/Toaster'
@@ -307,7 +308,11 @@ export default function DacManager() {
   const smartRecomputeTimerRef = useRef(null)
   const smartPlanSeqRef = useRef(0)
   const [smartPlan, setSmartPlan] = useState(null)
-  const [smartRemoveReplaced, setSmartRemoveReplaced] = useState(true)
+  const [smartRemoveReplaced, setSmartRemoveReplaced] = useState(false)
+  const [smartTrashLocal, setSmartTrashLocal] = useState(false)
+  const [smartIncludeUpgrades, setSmartIncludeUpgrades] = useState(false)
+  const [smartHideSkipped, setSmartHideSkipped] = useState(true)
+  const [smartPlanning, setSmartPlanning] = useState(false)
   const [smartBusy, setSmartBusy] = useState(false)
 
   // T3Code LLM Autofill state
@@ -505,6 +510,32 @@ export default function DacManager() {
     if (picked) await selectRoot(picked)
   }
 
+  const ejectDrive = async (rootPath) => {
+    const player = usePlayerStore.getState()
+    const normalize = value => String(value || '').replaceAll('\\', '/').replace(/^([A-Z]):/, (_, letter) => letter.toLowerCase() + ':')
+    const root = normalize(rootPath).replace(/\/$/, '')
+    if (normalize(player.currentTrack?.file_path).startsWith(`${root}/`)) {
+      usePlayerStore.setState({ currentTrack: null, queue: [], queueIndex: -1, isPlaying: false, playbackGeneration: player.playbackGeneration + 1 })
+      for (const element of [player.audioRef?.current, player.cfAudioRef?.current]) {
+        if (!element) continue
+        element.pause()
+        element.removeAttribute('src')
+        element.load()
+      }
+    }
+    const result = await api.dacEject({ rootPath })
+    if (!result?.error) {
+      if (rootPath === config.rootPath) {
+        setConfig(await api.dacGetConfig())
+        setScan(null)
+        setActiveFolder('')
+        setInspectedTrack(null)
+      }
+      await refreshDevices()
+    }
+    return result
+  }
+
   const artworks = scan?.artworks || {}
   const activeNode = useMemo(() => findTreeNode(scan?.tree, activeFolder), [scan?.tree, activeFolder])
   const childFolders = activeNode?.children || []
@@ -599,6 +630,7 @@ export default function DacManager() {
   const recomputeSmartPlan = useCallback(async (tracks, opts = {}) => {
     if (!config.rootPath || !tracks?.length) return
     const seq = ++smartPlanSeqRef.current
+    setSmartPlanning(true)
     const plan = await api.dacPlanSmartPlacement({
       rootPath: config.rootPath,
       tracks,
@@ -606,16 +638,50 @@ export default function DacManager() {
       useGenreFolders: opts.useGenreFolders ?? smartUseGenre,
       playlistName: opts.playlistName ?? smartPlaylistName,
       overrides: opts.overrides ?? smartOverrides,
+      includeQualityUpgrades: opts.includeQualityUpgrades ?? smartIncludeUpgrades,
     })
     if (seq !== smartPlanSeqRef.current) return
+    setSmartPlanning(false)
     if (plan?.error) { showToast(plan.error); return }
     setSmartPlan(plan)
-  }, [config.rootPath, smartMode, smartUseGenre, smartPlaylistName, smartOverrides])
+  }, [config.rootPath, smartMode, smartUseGenre, smartPlaylistName, smartOverrides, smartIncludeUpgrades])
+
+  const clearSmartQueue = () => {
+    clearTimeout(smartRecomputeTimerRef.current)
+    if (smartStageDir) void api.dacDiscardStage({ stageDir: smartStageDir })
+    smartPlanSeqRef.current += 1
+    setSmartPlanning(false)
+    setSmartPlan(null)
+    setSmartSourceTracks([])
+    setSmartStageDir('')
+  }
+
+  const removeSkippedFromQueue = () => {
+    const keep = new Set(smartPlan.items.filter(item => !item.skip).map(item => item.sourcePath))
+    const remaining = smartSourceTracks.filter(track => keep.has(String(track.file_path || track.filePath || '').trim()))
+    if (!remaining.length) { clearSmartQueue(); return }
+    setSmartSourceTracks(remaining)
+    void recomputeSmartPlan(remaining)
+  }
+
+  const toggleSyncUpgrades = (enabled) => {
+    const overrides = { ...smartOverrides }
+    for (const item of smartPlan.items.filter(row => row.betterQualityLocal)) {
+      if (overrides[item.itemKey]) {
+        const { skip, ...other } = overrides[item.itemKey]
+        overrides[item.itemKey] = other
+      }
+    }
+    setSmartOverrides(overrides)
+    setSmartIncludeUpgrades(enabled)
+    void recomputeSmartPlan(smartSourceTracks, { overrides, includeQualityUpgrades: enabled })
+  }
 
   const openSmartPlacement = async (tracks, { playlistName = 'DAC Sync', stageDir = '' } = {}) => {
     if (!config.rootPath) { showToast('Select a DAC storage folder first.'); return }
     if (!tracks?.length) { showToast('No owned local files selected to add to the DAC.'); return }
     clearTimeout(smartRecomputeTimerRef.current)
+    if (smartStageDir && smartStageDir !== stageDir) void api.dacDiscardStage({ stageDir: smartStageDir })
     setSmartSourceTracks(tracks)
     setSmartStageDir(stageDir)
     setSmartPlaylistName(playlistName)
@@ -867,17 +933,30 @@ export default function DacManager() {
     setSmartBusy(true); setSyncProgress(null)
     const res = await api.dacApplySmartPlacement({
       rootPath: config.rootPath,
-      plan: { ...smartPlan, removeReplacedCopies: smartRemoveReplaced },
-      cleanupStageDir: smartStageDir || undefined,
+      plan: { ...smartPlan, removeReplacedCopies: smartRemoveReplaced, trashLowerQualityLocal: smartTrashLocal },
     })
     setSmartBusy(false); setSyncProgress(null)
     if (res?.error) { showToast(res.error); return }
     const plMsg = res.playlistResult?.relativePath ? ` + saved ${res.playlistResult.relativePath}` : ''
-    const rmMsg = res.removedDuplicates?.length ? ` · removed ${res.removedDuplicates.length} replaced copy` : ''
-    showToast(`Added ${res.copied?.length || 0} track(s) to DAC${plMsg}${rmMsg}`)
-    setSmartPlan(null)
-    setSmartSourceTracks([])
-    setSmartStageDir('')
+    const removedLocal = res.replacements?.reduce((count, item) => count + item.removedIds.length, 0) || 0
+    const details = [
+      res.removedDuplicates?.length && `${res.removedDuplicates.length} lower-quality DAP copies removed`,
+      removedLocal && `${removedLocal} local library copies merged`,
+      res.failed?.length && `${res.failed.length} copy failures`,
+      res.cleanupFailed?.length && `${res.cleanupFailed.length} cleanup failures`,
+    ].filter(Boolean)
+    showToast(`Added ${res.copied?.length || 0} track(s) to DAC${plMsg}${details.length ? ` · ${details.join(' · ')}` : ''}`)
+    if (res.warnings?.length) showToast(res.warnings[0])
+    if (res.failed?.length) {
+      showToast(res.failed[0].error)
+      const failedSources = new Set(res.failed.map(item => item.sourcePath))
+      const retryTracks = smartSourceTracks.filter(track => failedSources.has(String(track.file_path || track.filePath || '').trim()))
+      setSmartSourceTracks(retryTracks)
+      await runScan(config.rootPath)
+      await recomputeSmartPlan(retryTracks)
+      return
+    }
+    clearSmartQueue()
     await runScan(config.rootPath)
   }
 
@@ -1322,6 +1401,13 @@ export default function DacManager() {
               className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-elevated/50 px-3 py-1.5 text-xs text-text transition-colors hover:bg-card">
               <Folder size={13} /> Open Folder
             </button>
+            {devices.some(device => device.path === config.rootPath) && (
+              <button type="button" disabled={scanning || smartBusy || syncBusy}
+                onClick={async () => { const result = await ejectDrive(config.rootPath); showToast(result.error || 'DAP drive ejected.') }}
+                className="rounded-lg border border-border/70 bg-elevated/50 px-3 py-1.5 text-xs text-text hover:bg-card disabled:opacity-40">
+                Eject
+              </button>
+            )}
             <button type="button" disabled={!config.rootPath || scanning} onClick={() => runScan(config.rootPath)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition-opacity hover:opacity-90 disabled:opacity-40">
               <RefreshCw size={13} className={scanning ? 'animate-spin' : ''} />
@@ -1339,6 +1425,7 @@ export default function DacManager() {
               ['reorganize', 'Review Placement'],
               ['duplicates', `Duplicates (${scan?.duplicates?.length || 0})`],
               ['spotify', 'Spotify Sync'],
+              ['echopod', 'EchoPod'],
             ].map(([id, label]) => (
               <button key={id} type="button" role="tab" aria-selected={section === id} onClick={() => setSection(id)}
                 className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
@@ -1386,6 +1473,8 @@ export default function DacManager() {
 
         {error && <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300" role="alert">{error}</p>}
       </header>
+
+      {section === 'echopod' && <EchoPodPanel devices={devices} rootPath={config.rootPath} scanning={scanning} onEject={ejectDrive} />}
 
       {/* SECTION 1: DAC LIBRARY */}
       {section === 'library' && (
@@ -2697,7 +2786,7 @@ export default function DacManager() {
                   {smartPlan.freeBytes > 0 ? ` (${formatBytes(smartPlan.freeBytes)} free)` : ''}
                 </p>
               </div>
-              <button type="button" onClick={() => setSmartPlan(null)} className="rounded-lg p-1 text-muted hover:text-text"><X size={15} /></button>
+              <button type="button" onClick={clearSmartQueue} disabled={smartBusy} aria-label="Close sync queue" className="rounded-lg p-1 text-muted hover:text-text"><X size={15} /></button>
             </div>
 
             {/* Placement mode controls */}
@@ -2751,14 +2840,31 @@ export default function DacManager() {
               </div>
             )}
 
-            {smartPlan.items.some(i => i.replacesDacPath) && (
-              <label className="inline-flex items-center gap-2 text-[11px] text-text cursor-pointer">
-                <input type="checkbox" className="selection-checkbox h-3.5 w-3.5"
-                  checked={smartRemoveReplaced}
-                  onChange={e => setSmartRemoveReplaced(e.target.checked)} />
-                Remove older / author-folder duplicate copies from DAC when copying ({smartPlan.items.filter(i => !i.skip && i.replacesDacPath).length})
+            <fieldset disabled={smartBusy || smartPlanning} className="flex flex-wrap items-center gap-x-4 gap-y-2 border-y border-border/60 py-2 text-[11px]">
+              <legend className="sr-only">Sync queue options</legend>
+              <label className="inline-flex items-center gap-1.5">
+                <input type="checkbox" className="selection-checkbox" checked={smartIncludeUpgrades}
+                  onChange={event => toggleSyncUpgrades(event.target.checked)} />
+                Include quality upgrades
               </label>
-            )}
+              <label className="inline-flex items-center gap-1.5">
+                <input type="checkbox" className="selection-checkbox" checked={smartHideSkipped}
+                  onChange={event => setSmartHideSkipped(event.target.checked)} />
+                Hide skipped tracks ({smartPlan.items.filter(item => item.skip).length})
+              </label>
+              <button type="button" className="text-accent disabled:opacity-40" onClick={removeSkippedFromQueue}
+                disabled={!smartPlan.items.some(item => item.skip)}>Remove skipped from queue</button>
+              <label className="inline-flex items-center gap-1.5">
+                <input type="checkbox" className="selection-checkbox" checked={smartRemoveReplaced}
+                  onChange={event => setSmartRemoveReplaced(event.target.checked)} />
+                Delete lower-quality copies on this DAP drive after copying
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input type="checkbox" className="selection-checkbox" checked={smartTrashLocal}
+                  onChange={event => setSmartTrashLocal(event.target.checked)} />
+                Move lower-quality computer copies to Trash after copying
+              </label>
+            </fieldset>
 
             {smartPlan.needsUserChoiceCount > 0 && (
               <p className="rounded-lg border border-amber-400/35 bg-amber-400/10 px-3 py-2 text-amber-200">
@@ -2767,7 +2873,8 @@ export default function DacManager() {
             )}
 
             <div className="max-h-80 overflow-y-auto divide-y divide-border/40 rounded-xl border border-border/60 bg-base">
-              {smartPlan.items.map(item => {
+              {smartHideSkipped && smartPlan.items.every(item => item.skip) && <p className="p-3 text-muted">No tracks are selected. Show skipped tracks to review the queue.</p>}
+              {smartPlan.items.filter(item => !smartHideSkipped || !item.skip).map(item => {
                 const draftPath = smartDraftPaths[item.itemKey] !== undefined ? smartDraftPaths[item.itemKey] : item.chosenAuthorPath
                 const existingList = smartPlan.existingFolders || []
                 const primaryAuthor = item.authors?.[0] || item.artist || ''
@@ -2780,6 +2887,7 @@ export default function DacManager() {
                           type="checkbox"
                           className="selection-checkbox mt-0.5 h-3.5 w-3.5 shrink-0"
                           checked={!item.skip}
+                          disabled={smartBusy || smartPlanning}
                           onChange={e => toggleSmartSkip(item.itemKey, !e.target.checked)}
                           title={item.skip ? 'Include track' : 'Skip track'}
                         />
@@ -2896,9 +3004,9 @@ export default function DacManager() {
             <div className="flex items-center justify-between pt-1">
               <span className="text-muted">{syncProgress ? `Copying ${syncProgress.done}/${syncProgress.total}…` : ''}</span>
               <div className="flex gap-2">
-                <button type="button" disabled={smartBusy} onClick={() => setSmartPlan(null)}
-                  className="rounded-lg border border-border/70 px-3.5 py-1.5 text-muted hover:text-text">Cancel</button>
-                <button type="button" disabled={smartBusy || !smartPlan.items.some(i => !i.skip && i.isLocalFile)} onClick={executeSmartPlacement}
+                <button type="button" disabled={smartBusy} onClick={clearSmartQueue}
+                  className="rounded-lg border border-border/70 px-3.5 py-1.5 text-muted hover:text-text">Clear queue</button>
+                <button type="button" disabled={smartBusy || smartPlanning || !smartPlan.fitsOnDevice || !smartPlan.items.some(i => !i.skip && i.isLocalFile)} onClick={executeSmartPlacement}
                   className="rounded-lg bg-accent px-3.5 py-1.5 font-semibold text-slate-950 disabled:opacity-40">
                   {smartBusy ? 'Adding to DAC…' : `Add ${smartPlan.items.filter(i => !i.skip && i.isLocalFile).length} Track(s) to DAC`}
                 </button>

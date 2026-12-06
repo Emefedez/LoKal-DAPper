@@ -147,7 +147,9 @@ export default function Sidebar() {
   const [sidebarNavValue, setSidebarNavValue] = useState(() => peekSettings()?.sidebar_nav || '')
   const [moreOpen, setMoreOpen] = useState(false)
   const liteMode = useLiteMode()
-  const navSplit = splitSidebarNav(sidebarNavOrder(sidebarNavValue))
+  const navOrder = sidebarNavOrder(sidebarNavValue)
+  const recapEnabled = navOrder.includes('/recap')
+  const navSplit = splitSidebarNav(navOrder)
   const LITE_CORE_PATHS = new Set(['/', '/library', '/dac', '/albums', '/artists', '/quality'])
   const visibleNav = liteMode
     ? navSplit.visible.filter(item => LITE_CORE_PATHS.has(item.path))
@@ -350,6 +352,7 @@ export default function Sidebar() {
   }, [user?.id])
 
   useEffect(() => {
+    if (!recapEnabled) return
     let alive = true
     const syncRecapBadge = async () => {
       // The latest finished period with plays (same rule as the Recap page).
@@ -392,7 +395,7 @@ export default function Sidebar() {
       clearTimeout(boundaryTimer)
       alive = false
     }
-  }, [user?.id])
+  }, [user?.id, recapEnabled])
 
   const createPlaylist = async () => {
     if (!newPlName.trim()) return

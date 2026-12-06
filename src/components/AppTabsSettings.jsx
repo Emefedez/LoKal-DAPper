@@ -16,6 +16,7 @@ export default function AppTabsSettings({ value, onChange }) {
   let savedItems = []
   try { savedItems = typeof value === 'string' && value ? JSON.parse(value) : Array.isArray(value) ? value : [] } catch {}
   const removedPaths = [...new Set((Array.isArray(savedItems) ? savedItems : []).filter(item => typeof item === 'string' && item.startsWith(REMOVED_PREFIX)).map(item => item.slice(REMOVED_PREFIX.length).trim()).filter(path => byPath[path]))]
+  const hiddenPaths = TABS.map(tab => tab.path).filter(path => !order.includes(path))
   const [dragged, setDragged] = useState(null)
   const [over, setOver] = useState(null)
 
@@ -23,7 +24,8 @@ export default function AppTabsSettings({ value, onChange }) {
   const remove = path => save(order.filter(item => item !== path), [...removedPaths, path].filter((item, index, all) => all.indexOf(item) === index))
   const restore = path => {
     const next = [...order]
-    const following = DEFAULT_SIDEBAR_ORDER.slice(DEFAULT_SIDEBAR_ORDER.indexOf(path) + 1).find(item => item !== HIDDEN_MARK && next.includes(item))
+    const defaultIndex = DEFAULT_SIDEBAR_ORDER.indexOf(path)
+    const following = defaultIndex < 0 ? null : DEFAULT_SIDEBAR_ORDER.slice(defaultIndex + 1).find(item => next.includes(item))
     if (following) next.splice(next.indexOf(following), 0, path)
     else next.splice(next.indexOf(HIDDEN_MARK), 0, path)
     save(next, removedPaths.filter(item => item !== path))
@@ -82,10 +84,10 @@ export default function AppTabsSettings({ value, onChange }) {
           </div>
         )
       })}
-      {removedPaths.length > 0 && (
+      {hiddenPaths.length > 0 && (
         <div className="mt-3 space-y-2 border-t border-border pt-3">
           <p className="text-xs text-muted">{t('Hidden sections')}</p>
-          {removedPaths.map(path => {
+          {hiddenPaths.map(path => {
             const tab = byPath[path]
             if (!tab) return null
             const Icon = tab.icon

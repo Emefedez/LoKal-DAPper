@@ -78,6 +78,15 @@ jobs:
           node-version: '24'
           cache: 'npm'
 
+      - name: Set up Python for bundled echo-sync
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build bundled echo-sync
+        shell: bash
+        run: npm run build:echo-sync
+
       - name: Setup Rust (for Windows SMTC bridge)
         # Must run before "Install Dependencies": this repo's postinstall
         # script (electron-builder install-app-deps && npm run

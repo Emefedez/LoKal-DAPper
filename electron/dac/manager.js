@@ -9,6 +9,7 @@
 
 const fs = require('fs-extra')
 const fsp = require('node:fs/promises')
+const { COPYFILE_EXCL } = require('node:fs').constants
 const os = require('node:os')
 const path = require('node:path')
 const crypto = require('node:crypto')
@@ -228,9 +229,28 @@ async function detectMountedDevices() {
       }
     } catch {}
   } else if (process.platform === 'win32') {
-    for (let code = 68; code <= 90; code++) {
-      const drive = `${String.fromCharCode(code)}:\\`
-      await addCandidate(drive, `${String.fromCharCode(code)}:`)
+    try {
+      const exec = require('node:util').promisify(require('node:child_process').execFile)
+      const { stdout } = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        'Get-CimInstance Win32_LogicalDisk -Filter "DriveType = 2 OR DriveType = 3" | Select-Object DeviceID,VolumeName,Size,FreeSpace | ConvertTo-Json -Compress'],
+      { timeout: 7000, windowsHide: true })
+      const volumes = JSON.parse(stdout || '[]')
+      for (const volume of [volumes].flat()) {
+        if (!/^[D-Z]:$/i.test(volume.DeviceID)) continue
+        await addCandidate(volume.DeviceID + '\\', volume.VolumeName || volume.DeviceID)
+        const candidate = candidates.find(item => item.path === volume.DeviceID + '\\')
+        if (candidate && Number(volume.Size)) {
+          candidate.totalBytes = Number(volume.Size)
+          candidate.freeBytes = Number(volume.FreeSpace) || 0
+          candidate.usedBytes = candidate.totalBytes - candidate.freeBytes
+          candidate.storageRole = await inferStorageRole(candidate.path, candidate.name, candidate.totalBytes)
+        }
+      }
+    } catch {
+      for (let code = 68; code <= 90; code++) {
+        const drive = `${String.fromCharCode(code)}:\\`
+        await addCandidate(drive, `${String.fromCharCode(code)}:`)
+      }
     }
   }
 
@@ -265,7 +285,10 @@ function formatQualityBadge(track) {
 
 function qualityScore(track) {
   const tierWeight = { hires: 4000, lossless: 3000, high: 2000, low: 1000 }[track.qualityTier] || 0
-  return tierWeight + (Number(track.bitsPerSample) || 0) * 10 + Math.round((Number(track.sampleRate) || 0) / 1000) + Math.round((Number(track.bitrate) || 0) / 10)
+  const detail = tierWeight >= 3000
+    ? (Number(track.bitsPerSample) || 0) * 10 + Math.round((Number(track.sampleRate) || 0) / 1000)
+    : Number(track.bitrate) || 0
+  return tierWeight + Math.max(0, Math.min(999, detail))
 }
 
 const COVER_FILENAMES = new Set([
@@ -520,11 +543,78 @@ function placementQualityScore(tr) {
   })
 }
 
+function makeDacSongMatcher(dacTracks) {
+  // Index every song already on the DAC so duplicates are skipped by default.
+  // Matches exact artist::title, or same title with an overlapping artist (tag, filename or folder).
+  const dacBest = new Map()
+  const dacByTitle = new Map()
+  for (const d of dacTracks) {
+    const titleKey = normalizeKey(d.title)
+    const artistKey = normalizeKey(primaryArtist(d.artist))
+    if (!titleKey) continue
+    const score = placementQualityScore(d)
+    const entry = { score, relativePath: d.relativePath, artistKey, pathKey: normalizeKey(d.relativePath) }
+    const k = `${artistKey}::${titleKey}`
+    const prev = dacBest.get(k)
+    if (!prev || score > prev.score) dacBest.set(k, entry)
+    if (!dacByTitle.has(titleKey)) dacByTitle.set(titleKey, [])
+    dacByTitle.get(titleKey).push(entry)
+  }
+  return (tr) => {
+    const titleKey = normalizeKey(tr.title)
+    if (!titleKey) return null
+    const wanted = [...new Set([normalizeKey(primaryArtist(tr.artist)), ...splitAuthors(tr.artist).map(normalizeKey)].filter(Boolean))]
+    let best = null
+    for (const a of wanted) {
+      const hit = dacBest.get(`${a}::${titleKey}`)
+      if (hit && (!best || hit.score > best.score)) best = hit
+    }
+    if (best) return best
+    for (const e of dacByTitle.get(titleKey) || []) {
+      const unknown = !e.artistKey || e.artistKey === 'unknown artist'
+      const matches = unknown || !wanted.length || wanted.some(a =>
+        e.artistKey.includes(a) || a.includes(e.artistKey) || stringSimilarity(e.artistKey, a) >= 0.85 || (` ${e.pathKey} `).includes(` ${a} `))
+      if (matches && (!best || e.score > best.score)) best = e
+    }
+    return best
+  }
+}
+
+function recordingKey(track) {
+  const normalize = value => String(value || '').normalize('NFC').trim().toLowerCase().replace(/\s+/gu, ' ')
+  const title = normalize(track.title)
+  const artist = normalize(track.artist)
+  return title && artist ? JSON.stringify([artist, title, normalize(track.album)]) : ''
+}
+
+function lowerQualityCopies(track, candidates) {
+  const key = recordingKey(track)
+  if (!key) return []
+  const score = placementQualityScore(track)
+  return candidates.filter(candidate => recordingKey(candidate) === key &&
+    (!(track.duration > 0 && candidate.duration > 0) || Math.abs(track.duration - candidate.duration) <= 3) &&
+    placementQualityScore(candidate) < score)
+}
+
+function uniqueSyncTracks(tracks) {
+  const best = new Map()
+  for (const track of tracks) {
+    const title = normalizeKey(track.title)
+    const sourcePath = track.file_path || track.filePath || track.relativePath || track.id
+    const key = title ? `${normalizeKey(primaryArtist(track.artist))}::${title}` : sourcePath
+    const score = placementQualityScore(track)
+    const previous = best.get(key)
+    if (!previous || score > previous.score) best.set(key, { track, score })
+  }
+  return [...best.values()].map(({ track }) => track)
+}
+
 async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
   placementMode = 'author',
   useGenreFolders = false,
   playlistName = 'Synced Playlist',
   playlistDir = 'Playlists',
+  includeQualityUpgrades = false,
   overrides = {}, // { [trackKey]: { authorFolder, genreFolder, skip } }
 } = {}) {
   const resolvedRoot = path.resolve(rootPath)
@@ -537,55 +627,31 @@ async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
     if (t.genre) existingGenres.add(t.genre)
   }
 
-  // Index every song already on the DAC so duplicates are skipped by default.
-  // Matches exact artist::title, or same title with an overlapping artist (tag, filename or folder).
-  const dacBest = new Map()
-  const dacByTitle = new Map()
-  for (const d of dacScan?.tracks || []) {
-    const titleKey = normalizeKey(d.title)
-    const artistKey = normalizeKey(primaryArtist(d.artist))
-    if (!titleKey) continue
-    const score = placementQualityScore(d)
-    const entry = { score, relativePath: d.relativePath, artistKey, pathKey: normalizeKey(d.relativePath) }
-    const k = `${artistKey}::${titleKey}`
-    const prev = dacBest.get(k)
-    if (!prev || score > prev.score) dacBest.set(k, entry)
-    if (!dacByTitle.has(titleKey)) dacByTitle.set(titleKey, [])
-    dacByTitle.get(titleKey).push(entry)
+  const findOnDac = makeDacSongMatcher(dacScan?.tracks || [])
+  const uniqueTracks = uniqueSyncTracks(tracks)
+  const existingByTitle = new Map()
+  for (const track of dacScan?.tracks || []) {
+    const key = recordingKey(track)
+    if (!key) continue
+    if (!existingByTitle.has(key)) existingByTitle.set(key, [])
+    existingByTitle.get(key).push(track)
   }
-  const findOnDac = (tr) => {
-    const titleKey = normalizeKey(tr.title)
-    if (!titleKey) return null
-    const wanted = [...new Set([normalizeKey(primaryArtist(tr.artist)), ...splitAuthors(tr.artist).map(normalizeKey)].filter(Boolean))]
-    for (const a of wanted) {
-      const hit = dacBest.get(`${a}::${titleKey}`)
-      if (hit) return hit
-    }
-    for (const e of dacByTitle.get(titleKey) || []) {
-      const unknown = !e.artistKey || e.artistKey === 'unknown artist'
-      if (unknown || !wanted.length) return e
-      for (const a of wanted) {
-        if (e.artistKey.includes(a) || a.includes(e.artistKey) || stringSimilarity(e.artistKey, a) >= 0.85 || (` ${e.pathKey} `).includes(` ${a} `)) return e
-      }
-    }
-    return null
-  }
-
+  const occupied = new Set((dacScan?.tracks || []).map(track => toPosix(track.relativePath || '').toLowerCase()))
   const items = []
   let needsUserChoiceCount = 0
   let bytesNeeded = 0
 
-  for (const tr of tracks || []) {
+  for (const tr of uniqueTracks) {
     const sourcePath = String(tr.file_path || tr.filePath || '').trim()
     const isLocalFile = Boolean(sourcePath) && !/^(ghost|stream):\/\//.test(sourcePath)
     const itemKey = String(tr.id || tr.relativePath || `${tr.artist}::${tr.title}`)
     const ov = overrides[itemKey] || {}
 
     const dacCopy = findOnDac(tr)
-    // Skip by default whenever the song is already on the DAC (explicit quality upgrades excepted).
-    const alreadyOnDac = Boolean(dacCopy) && !tr.isQualityUpgrade
+    const alreadyOnDac = Boolean(dacCopy)
     const betterQualityLocal = alreadyOnDac && placementQualityScore(tr) > dacCopy.score
-    const effectiveSkip = ov.skip !== undefined ? Boolean(ov.skip) : alreadyOnDac
+    const isQualityUpgrade = betterQualityLocal && includeQualityUpgrades
+    const effectiveSkip = ov.skip ?? (alreadyOnDac && !isQualityUpgrade)
 
     const authors = splitAuthors(tr.artist)
     const primary = authors[0] || 'Unknown Artist'
@@ -649,6 +715,14 @@ async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
       targetRel = folderPart ? `${folderPart}/${fileName}` : fileName
     }
 
+    if (!effectiveSkip) {
+      const base = targetRel.slice(0, -ext.length)
+      for (let suffix = 2; occupied.has(targetRel.toLowerCase()); suffix += 1) {
+        targetRel = `${base} (${suffix})${ext}`
+      }
+      occupied.add(targetRel.toLowerCase())
+    }
+
     let size = Number(tr.size) || 0
     if (isLocalFile && !size) {
       try { size = (await fsp.stat(sourcePath)).size } catch {}
@@ -678,8 +752,10 @@ async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
       availableGenres: [...existingGenres].sort(),
       chosenAuthorPath,
       chosenGenre,
-      replacesDacPath: tr.replacesDacPath || null,
-      isQualityUpgrade: Boolean(tr.isQualityUpgrade),
+      lowerQualityDacCopies: lowerQualityCopies(tr, existingByTitle.get(recordingKey(tr)) || [])
+        .map(({ relativePath, size, mtimeMs }) => ({ relativePath, size, mtimeMs })),
+      isQualityUpgrade,
+      duration: tr.duration,
       reasons,
       needsReview,
       alreadyOnDac,
@@ -689,9 +765,11 @@ async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
     })
   }
 
+  const { dev, ino } = await fsp.stat(resolvedRoot)
   const capacity = await readStorageCapacity(resolvedRoot)
   return {
     rootPath: resolvedRoot,
+    rootIdentity: { dev, ino },
     placementMode,
     useGenreFolders,
     playlistName,
@@ -699,6 +777,7 @@ async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
     existingFolders: [...existingFolders].sort((a, b) => a.localeCompare(b)),
     items,
     needsUserChoiceCount,
+    duplicateCount: tracks.length - uniqueTracks.length,
     bytesNeeded,
     freeBytes: capacity.freeBytes,
     fitsOnDevice: capacity.freeBytes === 0 || bytesNeeded <= capacity.freeBytes,
@@ -707,6 +786,13 @@ async function planSmartPlacement(rootPath, tracks = [], dacScan = null, {
 
 async function applySmartPlacement(rootPath, plan, { onProgress } = {}) {
   const resolvedRoot = path.resolve(rootPath)
+  const checkRoot = async () => {
+    const current = await fsp.stat(resolvedRoot)
+    if (plan.rootIdentity && (plan.rootIdentity.dev !== current.dev || plan.rootIdentity.ino !== current.ino)) {
+      throw new Error('The DAP drive changed since the queue was prepared.')
+    }
+  }
+  await checkRoot()
   const activeItems = (plan?.items || []).filter(it => !it.skip && it.isLocalFile)
   const copied = []
   const failed = []
@@ -715,16 +801,20 @@ async function applySmartPlacement(rootPath, plan, { onProgress } = {}) {
 
   for (const item of activeItems) {
     try {
+      await checkRoot()
       const dst = resolveInsideRoot(resolvedRoot, item.targetRel)
       await assertRealPathInsideRoot(resolvedRoot, dst.full)
       await fs.ensureDir(path.dirname(dst.full))
-      if (!(await fs.pathExists(dst.full))) {
-        await fs.copy(item.sourcePath, dst.full, { overwrite: false, errorOnExist: true })
+      await fsp.copyFile(item.sourcePath, dst.full, COPYFILE_EXCL)
+      if (plan.removeReplacedCopies || plan.trashLowerQualityLocal) {
+        const handle = await fsp.open(dst.full, 'r+')
+        try { await handle.sync() } finally { await handle.close() }
       }
-      copied.push({ title: item.title, artist: item.artist, relativeTo: dst.relative })
+      copied.push({ title: item.title, artist: item.artist, relativeTo: dst.relative, sourcePath: item.sourcePath,
+        trackId: item.trackId, lowerQualityDacCopies: item.lowerQualityDacCopies })
       playlistEntries.push({ relativePath: dst.relative, title: item.title, artist: item.artist, duration: item.duration })
     } catch (error) {
-      failed.push({ title: item.title, artist: item.artist, relativeTo: item.targetRel, error: error.message })
+      failed.push({ title: item.title, artist: item.artist, relativeTo: item.targetRel, sourcePath: item.sourcePath, error: error.message })
     }
     done += 1
     if (onProgress) onProgress({ done, total: activeItems.length })
@@ -741,18 +831,30 @@ async function applySmartPlacement(rootPath, plan, { onProgress } = {}) {
     })
   }
 
-  let removedDuplicates = []
+  const removedDuplicates = []
+  const cleanupFailed = []
   if (plan?.removeReplacedCopies) {
-    const toRemove = activeItems
-      .map(it => it.replacesDacPath)
-      .filter(rel => rel && !copied.some(c => c.relativeTo.toLowerCase() === String(rel).toLowerCase()))
-    if (toRemove.length) {
-      const del = await deleteEntries(resolvedRoot, [...new Set(toRemove)], { useTrash: false })
-      removedDuplicates = del.removed || []
+    const destinations = new Set(copied.map(item => item.relativeTo.toLowerCase()))
+    const candidates = new Map(copied.flatMap(item => (item.lowerQualityDacCopies || []).map(copy => [copy.relativePath, copy])))
+    for (const [relativePath, copy] of candidates) {
+      if (!relativePath || destinations.has(relativePath.toLowerCase())) continue
+      try {
+        await checkRoot()
+        const previous = resolveInsideRoot(resolvedRoot, relativePath)
+        await assertRealPathInsideRoot(resolvedRoot, previous.full)
+        const stat = await fsp.lstat(previous.full)
+        if (!stat.isFile() || stat.size !== copy.size || stat.mtimeMs !== copy.mtimeMs) {
+          throw new Error('The lower-quality file changed since the queue was prepared.')
+        }
+        await fsp.unlink(previous.full)
+        removedDuplicates.push(previous.relative)
+      } catch (error) {
+        if (error.code !== 'ENOENT') cleanupFailed.push({ path: relativePath, error: error.message })
+      }
     }
   }
 
-  return { copied, failed, playlistResult, removedDuplicates }
+  return { copied, failed, playlistResult, removedDuplicates, cleanupFailed }
 }
 
 /**
@@ -1535,77 +1637,33 @@ async function applyLocalSyncToDac(rootPath, operations, { onProgress } = {}) {
  * - Flags tracks where the local library has a strictly better quality copy (e.g. FLAC vs MP3 on DAC).
  */
 function selectLocalLibraryForDacSync(localTracks = [], dacTracks = []) {
-  const trackQualityScore = (tr) => {
-    const fp = String(tr.file_path || tr.filePath || tr.relativePath || '')
-    const ext = path.extname(fp).toLowerCase()
-    const lossless = Boolean(tr.lossless) || LOSSLESS_EXTS.has(ext)
-    const tier = tr.qualityTier || classifyQuality({
-      ext,
-      lossless,
-      sampleRate: tr.sampleRate || tr.sample_rate,
-      bitsPerSample: tr.bitsPerSample || tr.bit_depth,
-      bitrate: tr.bitrate,
-    })
-    return qualityScore({
-      qualityTier: tier,
-      bitsPerSample: tr.bitsPerSample || tr.bit_depth || 0,
-      sampleRate: tr.sampleRate || tr.sample_rate || 0,
-      bitrate: tr.bitrate ? (tr.bitrate > 10000 ? Math.round(tr.bitrate / 1000) : Math.round(tr.bitrate)) : 0,
-    })
-  }
-
-  const keyOf = (tr) => {
-    const a = normalizeKey(primaryArtist(tr.artist))
-    const t = normalizeKey(tr.title)
-    return t ? `${a || '_'}::${t}` : ''
-  }
-
-  // Best existing quality per song on DAC
-  const dacBest = new Map()
-  for (const d of dacTracks || []) {
-    const k = keyOf(d)
-    if (!k) continue
-    const score = trackQualityScore(d)
-    const prev = dacBest.get(k)
-    if (!prev || score > prev.score) dacBest.set(k, { score, track: d })
-  }
-
-  // Best local file per song (dedupe local library keeping highest quality)
-  const localBest = new Map()
-  let skippedVirtual = 0
-  let skippedLocalDup = 0
-  for (const l of localTracks || []) {
-    const fp = String(l.file_path || l.filePath || '').trim()
-    if (!fp || /^(ghost|stream):\/\//.test(fp)) { skippedVirtual += 1; continue }
-    const k = keyOf(l)
-    if (!k) continue
-    const score = trackQualityScore(l)
-    const prev = localBest.get(k)
-    if (!prev) {
-      localBest.set(k, { score, track: l })
-    } else {
-      skippedLocalDup += 1
-      if (score > prev.score) localBest.set(k, { score, track: l })
-    }
-  }
+  const findOnDac = makeDacSongMatcher(dacTracks)
+  const localFiles = localTracks.filter(track => {
+    const file = String(track.file_path || track.filePath || '').trim()
+    return file && !/^(ghost|stream):\/\//.test(file)
+  })
+  const uniqueTracks = uniqueSyncTracks(localFiles)
+  const skippedVirtual = localTracks.length - localFiles.length
+  const skippedLocalDup = localFiles.length - uniqueTracks.length
 
   const eligible = []
   let skippedAlreadyOnDac = 0
   let skippedWorseQuality = 0
   let upgradeCount = 0
 
-  for (const [k, entry] of localBest.entries()) {
-    const onDac = dacBest.get(k)
+  for (const track of uniqueTracks) {
+    const onDac = findOnDac(track)
+    const score = placementQualityScore(track)
     if (onDac) {
-      if (entry.score <= onDac.score) {
-        if (entry.score < onDac.score) skippedWorseQuality += 1
+      if (score <= onDac.score) {
+        if (score < onDac.score) skippedWorseQuality += 1
         else skippedAlreadyOnDac += 1
         continue
       }
       upgradeCount += 1
-      eligible.push({ ...entry.track, isQualityUpgrade: true, replacesDacPath: onDac.track.relativePath })
+      eligible.push({ ...track, isQualityUpgrade: true, replacesDacPath: onDac.relativePath })
     } else {
-      eligible.push(entry.track)
+      eligible.push(track)
     }
   }
 
@@ -1649,6 +1707,8 @@ module.exports = {
   planLocalSyncToDac,
   applyLocalSyncToDac,
   selectLocalLibraryForDacSync,
+  lowerQualityCopies,
+  recordingKey,
   splitAuthors,
   stringSimilarity,
   findFuzzyFolderMatches,

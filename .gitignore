@@ -30,3 +30,8 @@ __pycache__/
 # Rebuilt offline from the installer SVG masters by gen:installer
 build/installer/generated/
 installer-test-output/
+
+# Built from the pinned EchoPod release by npm run build:echo-sync
+/build/echo-sync/
+/build/echo-sync-source/
+/build/echo-sync-pyinstaller/

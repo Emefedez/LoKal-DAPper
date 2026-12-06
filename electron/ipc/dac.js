@@ -1,7 +1,11 @@
 'use strict'
 
+const path = require('node:path')
+const fs = require('node:fs/promises')
 const { getDB } = require('./db')
 const dac = require('../dac/manager')
+const echoPod = require('../dac/echoPod')
+const { mergeDuplicates } = require('./mergeDuplicates')
 const t3Llm = require('../dac/t3Llm')
 
 // Last scanned DAC snapshot cached in memory so Spotify matcher can cross-check instantly.
@@ -41,6 +45,46 @@ function getLastDacScan() {
   return lastDacScan
 }
 
+async function trashLocalCopies(root, copied) {
+  const db = getDB()
+  const tracks = db.prepare("SELECT id, file_path, title, artist, album, duration, bitrate, sample_rate, bit_depth FROM tracks WHERE file_path NOT LIKE 'ghost://%' AND file_path NOT LIKE 'stream://%'").all()
+  const byId = new Map(tracks.map(track => [track.id, track]))
+  const byRecording = new Map()
+  for (const track of tracks) {
+    const key = dac.recordingKey(track)
+    if (!key) continue
+    if (!byRecording.has(key)) byRecording.set(key, [])
+    byRecording.get(key).push(track)
+  }
+  const realRoot = await fs.realpath(root)
+  const outsideDap = async (file) => {
+    const real = await fs.realpath(file).catch(() => null)
+    if (!real) return false
+    const relative = path.relative(realRoot, real)
+    return relative.startsWith('..' + path.sep) || path.isAbsolute(relative)
+  }
+  const replacements = []
+  const warnings = []
+  for (const item of copied) {
+    const keep = byId.get(item.trackId)
+    if (!keep || keep.file_path !== item.sourcePath || !await outsideDap(keep.file_path)) continue
+    const pool = byRecording.get(dac.recordingKey(keep)) || []
+    const lowerIds = []
+    for (const copy of dac.lowerQualityCopies(keep, pool)) {
+      if (await outsideDap(copy.file_path)) lowerIds.push(copy.id)
+    }
+    if (!lowerIds.length) continue
+    const result = await mergeDuplicates(db, keep.id, lowerIds)
+    warnings.push(...[result.error || result.warning].filter(Boolean))
+    for (const replacement of result.replacements || []) {
+      replacements.push(replacement)
+      const removed = new Set(replacement.removedIds)
+      byRecording.set(dac.recordingKey(keep), pool.filter(track => !removed.has(track.id)))
+    }
+  }
+  return { replacements, warnings }
+}
+
 function registerDacHandlers(ipcMain, { getWindow } = {}) {
   const sendProgress = (channel, payload) => {
     try {
@@ -48,6 +92,58 @@ function registerDacHandlers(ipcMain, { getWindow } = {}) {
       if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
     } catch {}
   }
+
+  let storageBusy = false
+  const archiveStages = new Set()
+  const discardStage = async (stageDir) => {
+    if (!archiveStages.has(stageDir)) return
+    await fs.rm(stageDir, { recursive: true, force: true })
+    archiveStages.delete(stageDir)
+  }
+  const scanInFlight = new Map()
+  const scanTarget = async (target) => {
+    if (storageBusy) throw new Error('Wait for the current DAP operation to finish.')
+    const root = path.resolve(target)
+    if (!scanInFlight.has(root)) {
+      const job = dac.scanDacRoot(root, {
+        onProgress: (progress) => sendProgress('dac:scanProgress', progress),
+      }).then(result => {
+        lastDacScan = result
+        return result
+      }).finally(() => scanInFlight.delete(root))
+      scanInFlight.set(root, job)
+    }
+    return scanInFlight.get(root)
+  }
+  const getSnapshot = (target) => {
+    if (!target) throw new Error('Select a DAC storage folder first.')
+    return lastDacScan?.rootPath === path.resolve(target) ? lastDacScan : scanTarget(target)
+  }
+
+  const storageOperation = (run) => async (_, payload = {}) => {
+    if (storageBusy) return { error: 'Wait for the current DAP operation to finish.' }
+    storageBusy = true
+    try { return await run(payload) }
+    catch (error) { return { error: error.message } }
+    finally { storageBusy = false }
+  }
+
+  ipcMain.handle('dac:echoPodRelease', async () => {
+    try { return await echoPod.latestRelease() }
+    catch (error) { return { error: error.message } }
+  })
+  ipcMain.handle('dac:echoPodUpdate', storageOperation(async payload =>
+    echoPod.stageFirmware(payload, await dac.detectMountedDevices())))
+  ipcMain.handle('dac:echoPodIndex', storageOperation(({ card, internal }) =>
+    echoPod.buildLibrary(card, internal)))
+  ipcMain.handle('dac:eject', storageOperation(async ({ rootPath }) => {
+    const root = path.resolve(rootPath)
+    if (scanInFlight.has(root)) return { error: 'Wait for the DAP scan to finish.' }
+    await echoPod.ejectStorage(root)
+    if (lastDacScan?.rootPath === root) lastDacScan = null
+    if (getDacConfig().rootPath === rootPath) setSetting('dac_root_path', '')
+    return { ok: true }
+  }))
 
   ipcMain.handle('dac:detectDevices', async () => {
     try { return { devices: await dac.detectMountedDevices() } }
@@ -77,11 +173,7 @@ function registerDacHandlers(ipcMain, { getWindow } = {}) {
     const target = String(rootPath || getDacConfig().rootPath || '').trim()
     if (!target) return { error: 'Select a DAC storage folder first.' }
     try {
-      const result = await dac.scanDacRoot(target, {
-        onProgress: (p) => sendProgress('dac:scanProgress', p),
-      })
-      lastDacScan = result
-      return result
+      return await scanTarget(target)
     } catch (error) {
       return { error: error.message }
     }
@@ -159,43 +251,41 @@ function registerDacHandlers(ipcMain, { getWindow } = {}) {
         const placeholders = trackIds.map(() => '?').join(',')
         localList = db.prepare(`SELECT id, file_path, title, artist, album, album_artist, track_num, year, genre, bitrate FROM tracks WHERE id IN (${placeholders})`).all(...trackIds)
       }
-      const dacTracks = lastDacScan?.rootPath === targetRoot ? lastDacScan.tracks : []
+      const { tracks: dacTracks } = await getSnapshot(targetRoot)
       return await dac.planLocalSyncToDac(targetRoot, localList, dacTracks, template || getDacConfig().template)
     } catch (error) { return { error: error.message } }
   })
 
-  ipcMain.handle('dac:applySyncLocal', async (_, { rootPath, operations } = {}) => {
-    try {
-      const targetRoot = rootPath || getDacConfig().rootPath
-      const res = await dac.applyLocalSyncToDac(targetRoot, operations, {
-        onProgress: (p) => sendProgress('dac:syncProgress', p),
-      })
-      lastDacScan = null
-      return res
-    } catch (error) { return { error: error.message } }
-  })
+  ipcMain.handle('dac:applySyncLocal', storageOperation(async ({ rootPath, operations }) => {
+    const targetRoot = rootPath || getDacConfig().rootPath
+    const res = await dac.applyLocalSyncToDac(targetRoot, operations, {
+      onProgress: (progress) => sendProgress('dac:syncProgress', progress),
+    })
+    lastDacScan = null
+    return res
+  }))
 
   ipcMain.handle('dac:planSmartPlacement', async (_, payload = {}) => {
     try {
       const targetRoot = payload.rootPath || getDacConfig().rootPath
-      const dacSnapshot = lastDacScan?.rootPath === targetRoot ? lastDacScan : null
+      const dacSnapshot = await getSnapshot(targetRoot)
       return await dac.planSmartPlacement(targetRoot, payload.tracks || [], dacSnapshot, payload)
     } catch (error) { return { error: error.message } }
   })
 
-  ipcMain.handle('dac:applySmartPlacement', async (_, { rootPath, plan, cleanupStageDir } = {}) => {
-    try {
-      const targetRoot = rootPath || getDacConfig().rootPath
-      const res = await dac.applySmartPlacement(targetRoot, plan, {
-        onProgress: (p) => sendProgress('dac:syncProgress', p),
-      })
-      if (cleanupStageDir) {
-        try { await require('fs-extra').remove(cleanupStageDir) } catch {}
-      }
-      lastDacScan = null
-      return res
-    } catch (error) { return { error: error.message } }
-  })
+  ipcMain.handle('dac:applySmartPlacement', storageOperation(async ({ rootPath, plan }) => {
+    const targetRoot = rootPath || getDacConfig().rootPath
+    if (!targetRoot || path.resolve(targetRoot) !== plan?.rootPath) throw new Error('The DAP destination changed. Reopen the sync queue.')
+    const res = await dac.applySmartPlacement(targetRoot, plan, {
+      onProgress: (progress) => sendProgress('dac:syncProgress', progress),
+    })
+    lastDacScan = null
+    if (plan.trashLowerQualityLocal && res.copied.length) {
+      try { Object.assign(res, await trashLocalCopies(targetRoot, res.copied)) }
+      catch (error) { res.warnings = [error.message] }
+    }
+    return res
+  }))
 
   ipcMain.handle('dac:stageZip', async () => {
     try {
@@ -208,8 +298,16 @@ function registerDacHandlers(ipcMain, { getWindow } = {}) {
       })
       const zipPath = picked.filePaths?.[0]
       if (picked.canceled || !zipPath) return { canceled: true }
-      return await dac.stageAudioArchive(zipPath)
+      const result = await dac.stageAudioArchive(zipPath)
+      archiveStages.add(result.stageDir)
+      return result
     } catch (error) { return { error: error.message } }
+  })
+
+  ipcMain.handle('dac:discardStage', async (_, { stageDir } = {}) => {
+    if (storageBusy) return { error: 'Wait for the current DAP operation to finish.' }
+    try { await discardStage(stageDir); return { ok: true } }
+    catch (error) { return { error: error.message } }
   })
 
   ipcMain.handle('dac:prepareFullLibrarySync', async (_, { rootPath } = {}) => {
@@ -220,7 +318,7 @@ function registerDacHandlers(ipcMain, { getWindow } = {}) {
       const localTracks = db.prepare(
         "SELECT id, file_path, title, artist, album, album_artist, track_num, year, genre, bitrate, sample_rate, bit_depth FROM tracks WHERE file_path NOT LIKE 'ghost://%' AND file_path NOT LIKE 'stream://%'"
       ).all()
-      const dacTracks = lastDacScan?.rootPath === targetRoot ? (lastDacScan.tracks || []) : []
+      const { tracks: dacTracks } = await scanTarget(targetRoot)
       return dac.selectLocalLibraryForDacSync(localTracks, dacTracks)
     } catch (error) { return { error: error.message } }
   })

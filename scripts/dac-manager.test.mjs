@@ -828,3 +828,45 @@ test('planLocalSyncToDac picks the least lossy local variant when duplicates exi
   assert.equal(plan.operations.length, 1)
   assert.equal(plan.operations[0].sourcePath, flacPath)
 })
+
+test('Smart Add queues the best source once and keeps low-quality DAP copies unless an upgrade succeeds', async () => {
+  const { applySmartPlacement } = require('../electron/dac/manager.js')
+  await withTempDir('dac-quality-replacement-', async tmp => {
+    const root = path.join(tmp, 'card')
+    const old = 'Artist/01 - Song.mp3'
+    const live = 'Artist/Song (Live).mp3'
+    await writeDummyFile(path.join(root, old), 'old audio')
+    await writeDummyFile(path.join(root, live), 'live audio')
+    const oldStat = await fsp.stat(path.join(root, old))
+    const liveStat = await fsp.stat(path.join(root, live))
+    const base = { artist: 'Artist', title: 'Song', album: 'Album', duration: 200 }
+    const dacScan = { tracks: [
+      { ...base, relativePath: old, bitrate: 128, size: oldStat.size, mtimeMs: oldStat.mtimeMs },
+      { ...base, title: 'Song (Live)', relativePath: live, bitrate: 128, size: liveStat.size, mtimeMs: liveStat.mtimeMs },
+    ] }
+    const bestSource = path.join(tmp, 'best.flac')
+    const tracks = [
+      { ...base, id: 'low', file_path: path.join(tmp, 'low.mp3'), bitrate: 160 },
+      { ...base, id: 'best', file_path: bestSource, track_num: 1 },
+    ]
+
+    const defaultPlan = await planSmartPlacement(root, tracks, dacScan)
+    assert.equal(defaultPlan.items.length, 1)
+    assert.equal(defaultPlan.items[0].trackId, 'best')
+    assert.equal(defaultPlan.items[0].skip, true)
+    assert.equal(defaultPlan.items[0].betterQualityLocal, true)
+
+    const upgrade = await planSmartPlacement(root, tracks, dacScan, { includeQualityUpgrades: true })
+    upgrade.removeReplacedCopies = true
+    assert.equal(upgrade.items[0].skip, false)
+    const failed = await applySmartPlacement(root, upgrade)
+    assert.equal(failed.failed.length, 1)
+    assert.equal(await fsp.readFile(path.join(root, old), 'utf8'), 'old audio')
+
+    await writeDummyFile(bestSource, 'better audio')
+    const success = await applySmartPlacement(root, upgrade)
+    assert.deepEqual(success.removedDuplicates, [old])
+    assert.equal(await fsp.readFile(path.join(root, success.copied[0].relativeTo), 'utf8'), 'better audio')
+    assert.equal(await fsp.readFile(path.join(root, live), 'utf8'), 'live audio')
+  })
+})

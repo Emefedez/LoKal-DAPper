@@ -34,7 +34,6 @@ import AuthModal from './components/AuthModal'
 import ProfileModal from './components/ProfileModal'
 import AddToPlaylistModal from './components/AddToPlaylistModal'
 import MiniPlayer from './components/MiniPlayer'
-import RecapStories from './components/RecapStories'
 import Onboarding, { useOnboarding } from './components/Onboarding'
 import PostOnboardingTour from './components/PostOnboardingTour'
 // Home is the default first paint. Every other route was previously evaluated
@@ -59,6 +58,7 @@ const SpotifyPlaylist = lazy(() => import('./pages/SpotifyPlaylist'))
 const Settings = lazy(() => import('./pages/Settings'))
 const Profile = lazy(() => import('./pages/Profile'))
 const Recap = lazy(() => import('./pages/Recap'))
+const RecapStories = lazy(() => import('./components/RecapStories'))
 const Quality = lazy(() => import('./pages/Quality'))
 const DacManager = lazy(() => import('./pages/DacManager'))
 const Radio = lazy(() => import('./pages/Radio'))
@@ -3860,13 +3860,13 @@ export default function App() {
             <SmartPlaylistModal />
             <ImportPlaylistModal />
             <ShareCardModal />
-            <RecapStories
+            {showRecapStories && <Suspense fallback={null}><RecapStories
               open={showRecapStories}
               onClose={() => {
                 try { localStorage.removeItem('lokal-dev-recap') } catch {}
                 setShowRecapStories(false)
               }}
-            />
+            /></Suspense>}
             
             {!onboardingLoading && showOnboarding && (
               <Onboarding isOpen={showOnboarding} onComplete={completeOnboarding} />
