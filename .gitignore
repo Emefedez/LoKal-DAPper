@@ -35,3 +35,5 @@ installer-test-output/
 /build/echo-sync/
 /build/echo-sync-source/
 /build/echo-sync-pyinstaller/
+
+/build/echo-editor/

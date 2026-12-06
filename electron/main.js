@@ -46,16 +46,17 @@ const { registerQualityHandlers } = require('./ipc/quality')
 const { setRemoteState, setRemoteCommandHandler, getRemoteConnectionInfo } = require('./ipc/remote')
 const { updateThumbarButtons, registerThumbarHandlers } = require('./ipc/thumbar')
 const { registerSmtcHandlers, updateSmtcState, stopSmtcBridge } = require('./ipc/smtc')
-const { registerOnlineHandlers, registerStreamScheme, registerStreamProtocol } = require('./ipc/online')
+const { registerOnlineHandlers, streamScheme, registerStreamProtocol } = require('./ipc/online')
 const { registerAtmosHandlers } = require('./audio/atmos')
 const { registerSpotifyLikesHandlers } = require('./ipc/spotifyLikes')
+const { echoEditorScheme, registerEchoEditorHandlers } = require('./dac/echoEditor')
 const { registerDacHandlers } = require('./ipc/dac')
 const { registerSpotifyOauthHandlers } = require('./ipc/spotifyOauth')
 const { registerAutomixHandlers } = require('./ipc/automix')
 const { registerFlowHandlers } = require('./ipc/flow')
 const { registerCastHandlers, shutdownCast } = require('./ipc/cast')
-// Online songs stream from lokal-stream://; the scheme has to be declared before the app is ready.
-try { registerStreamScheme(protocol) } catch (e) { console.error('registerStreamScheme:', e.message) }
+// Streaming audio and the bundled EchoPod editor require privileged schemes before ready.
+protocol.registerSchemesAsPrivileged([streamScheme, echoEditorScheme])
 let isUpdating = false;
 let quitting = false // set once quitting starts: nothing opens a window again
 const APP_PROTOCOL = 'lokal'
@@ -681,6 +682,7 @@ app.whenReady().then(async () => {
     })
   } catch (e) { console.error('registerAtmosHandlers:', e.message) }
   try { registerSpotifyLikesHandlers(ipcMain) } catch (e) { console.error('registerSpotifyLikesHandlers:', e.message) }
+  registerEchoEditorHandlers(ipcMain, () => mainWindow)
   try { registerDacHandlers(ipcMain, { getWindow: () => mainWindow }) } catch (e) { console.error('registerDacHandlers:', e.message) }
   try { registerSpotifyOauthHandlers(ipcMain, { getWindow: () => mainWindow }) } catch (e) { console.error('registerSpotifyOauthHandlers:', e.message) }
 

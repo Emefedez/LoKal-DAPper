@@ -30,9 +30,10 @@ LOKAL_LOAD_DIST=1 ./node_modules/.bin/electron .
 ## EchoPod and sync
 
 - In **DAC / DAP → EchoPod**, the app checks for the latest firmware and can download, verify and stage it on your Echo Mini. Eject both volumes to let the player apply the update. The tab also runs the bundled echo-sync to build the microSD library and covers. See the [EchoPod user guide](https://github.com/BasilSkyWalk/echopod/blob/main/docs/user-guide.md).
+- **Open theme editor** and **Browse themes** open the official EchoPod web tools inside the app. The editor, live player preview and bundled gallery work offline. The **Online gallery** button loads the live community site in the same window for sharing and voting.
 - Smart Add skips songs already on the selected drive by default. **Include quality upgrades** queues better copies. **Remove skipped from queue** and **Clear queue** discard queue entries. The separate cleanup options remove lower-quality copies after a successful transfer.
 - Stations, Videos and Recap can be restored under **Settings → Appearance → Sidebar order**.
-- Official builds bundle echo-sync as a separate GPL-3.0 executable with its corresponding source and license in the app resources. For a local build, run `npm run build:echo-sync` with Python 3.12 and pip in an active virtual environment before starting or packaging the app. Use `ECHO_SYNC_PYTHON` to point to a specific interpreter.
+- Official builds include echo-sync and the EchoPod editor with their GPL-3.0 license and corresponding source in the app resources. For a local build, run `npm run build:echo-sync` and `npm run build:echo-editor` before starting or packaging the app. Both use Python 3.12 and pip. The editor also needs CMake, Ninja, Clang and LLVM's WebAssembly linker. Use `ECHO_SYNC_PYTHON` to point to a virtual environment interpreter.
 
 ## License
 [MIT](https://opensource.org/license/mit)

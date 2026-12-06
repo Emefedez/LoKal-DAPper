@@ -47,8 +47,11 @@ jobs:
           EXACT_VERSION: ${{ inputs.version }}
         run: python3 scripts/desktop_releases.py prepare --bump "$BUMP" --version "$EXACT_VERSION"
 
+  echo-editor:
+    uses: ./.github/workflows/echo-editor.yml
+
   build:
-    needs: prepare
+    needs: [prepare, echo-editor]
     strategy:
       # A Windows bootstrap/network failure must not cancel the Linux and
       # macOS artifacts. The release still waits for all builds to succeed.
@@ -81,6 +84,12 @@ jobs:
         with:
           node-version: '24'
           cache: 'npm'
+
+      - name: Include the bundled EchoPod editor
+        uses: actions/download-artifact@v4
+        with:
+          name: echo-editor
+          path: build/echo-editor
 
       - name: Set up Python for bundled echo-sync
         uses: actions/setup-python@v5

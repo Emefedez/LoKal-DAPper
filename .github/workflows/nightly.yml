@@ -45,9 +45,12 @@ jobs:
           git show "$GITHUB_SHA:scripts/desktop_releases.py" > "$RUNNER_TEMP/desktop_releases.py"
           python3 "$RUNNER_TEMP/desktop_releases.py" nightly
 
+  echo-editor:
+    uses: ./.github/workflows/echo-editor.yml
+
   build:
     name: Build (${{ matrix.os }})
-    needs: version
+    needs: [version, echo-editor]
     strategy:
       matrix:
         # Linux stays on a fixed, older Ubuntu: native modules compiled here
@@ -77,6 +80,12 @@ jobs:
         with:
           node-version: '24'
           cache: 'npm'
+
+      - name: Include the bundled EchoPod editor
+        uses: actions/download-artifact@v4
+        with:
+          name: echo-editor
+          path: build/echo-editor
 
       - name: Set up Python for bundled echo-sync
         uses: actions/setup-python@v5

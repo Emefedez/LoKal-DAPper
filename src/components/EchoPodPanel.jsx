@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { api } from '../api'
+import EchoPodThemeStudio from './EchoPodThemeStudio'
 
 const button = 'rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-text hover:bg-card disabled:opacity-40'
 const select = 'min-w-0 rounded-lg border border-border bg-base px-2.5 py-1.5 text-xs text-text'
@@ -17,6 +18,8 @@ export default function EchoPodPanel({ devices, rootPath, scanning, onEject }) {
   const [message, setMessage] = useState('')
   const [output, setOutput] = useState('')
   const [error, setError] = useState('')
+  const [themePage, setThemePage] = useState(null)
+  const closeThemes = useCallback(() => setThemePage(null), [])
   const internal = internalChoice ?? (internalDevices.length === 1 ? internalDevices[0].path : '')
   const selected = devices.find(device => device.path === internal)
   const model = modelChoice || (selected?.totalBytes ? (selected.totalBytes < 1024 ** 3 ? '512mb' : '8gb') : '')
@@ -109,6 +112,14 @@ export default function EchoPodPanel({ devices, rootPath, scanning, onEject }) {
           </button>
         </div>
       </div>
+      <div className="space-y-3 rounded-xl border border-border bg-surface p-4 md:col-span-2">
+        <h2 className="text-sm font-semibold text-text">Themes</h2>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={button} onClick={() => setThemePage('editor')}>Open theme editor</button>
+          <button type="button" className={button} onClick={() => setThemePage('gallery')}>Browse themes</button>
+        </div>
+      </div>
+      {themePage && <EchoPodThemeStudio initialPage={themePage} onClose={closeThemes} />}
       {(busy || message) && <p role="status" className="text-text md:col-span-2">{busy || message}</p>}
       {error && <p role="alert" className="whitespace-pre-wrap text-red-300 md:col-span-2">{error}</p>}
       {output && <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-base p-3 text-muted md:col-span-2">{output}</pre>}

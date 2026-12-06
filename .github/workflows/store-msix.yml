@@ -13,7 +13,11 @@ on:
         default: ''
 
 jobs:
+  echo-editor:
+    uses: ./.github/workflows/echo-editor.yml
+
   msix:
+    needs: echo-editor
     name: Build MSIX
     runs-on: windows-latest
     permissions:
@@ -48,6 +52,12 @@ jobs:
         with:
           node-version: '24'
           cache: 'npm'
+
+      - name: Include the bundled EchoPod editor
+        uses: actions/download-artifact@v4
+        with:
+          name: echo-editor
+          path: build/echo-editor
 
       - name: Set up Python for bundled echo-sync
         uses: actions/setup-python@v5

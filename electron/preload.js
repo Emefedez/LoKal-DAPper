@@ -299,6 +299,9 @@ contextBridge.exposeInMainWorld('electron', {
   spotifyPlaylist: (uri, force) => invoke('spotify:playlist', uri, force),
   spotifyRecentlyPlayed: (force) => invoke('spotify:recentlyPlayed', force),
   // DAC / portable player storage manager (electron/ipc/dac.js)
+  echoEditorLayout: (payload) => invoke('echo-editor:layout', payload),
+  echoEditorClose: () => invoke('echo-editor:close'),
+  onEchoEditorClosed: (fn) => on('echo-editor:closed', fn),
   dacEchoPodRelease: (payload) => invoke('dac:echoPodRelease', payload),
   dacEchoPodUpdate: (payload) => invoke('dac:echoPodUpdate', payload),
   dacEchoPodIndex: (payload) => invoke('dac:echoPodIndex', payload),

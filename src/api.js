@@ -256,6 +256,9 @@ export const api = {
   spotifyPlaylist: (uri, force = false) => isE() && el()?.spotifyPlaylist ? el().spotifyPlaylist(uri, force) : Promise.resolve({ tracks: [], error: 'Spotify discovery works in the desktop app.' }),
   spotifyRecentlyPlayed: (force = false) => isE() && el()?.spotifyRecentlyPlayed ? el().spotifyRecentlyPlayed(force) : Promise.resolve({ tracks: [] }),
   // DAC / portable player storage manager (desktop; electron/ipc/dac.js)
+  echoEditorLayout: (payload) => el()?.echoEditorLayout?.(payload) ?? Promise.resolve({ error: 'The EchoPod editor requires the desktop app.' }),
+  echoEditorClose: () => el()?.echoEditorClose?.(),
+  onEchoEditorClosed: (fn) => el()?.onEchoEditorClosed?.(fn),
   dacEchoPodRelease: (payload) => el()?.dacEchoPodRelease?.(payload) ?? Promise.resolve({ error: 'DAP manager requires the desktop app.' }),
   dacEchoPodUpdate: (payload) => el()?.dacEchoPodUpdate?.(payload) ?? Promise.resolve({ error: 'DAP manager requires the desktop app.' }),
   dacEchoPodIndex: (payload) => el()?.dacEchoPodIndex?.(payload) ?? Promise.resolve({ error: 'DAP manager requires the desktop app.' }),

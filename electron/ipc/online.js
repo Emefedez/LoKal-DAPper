@@ -707,9 +707,9 @@ function trackArtist(trackId) {
   try { return getDB().prepare('SELECT artist FROM tracks WHERE id = ?').get(trackId)?.artist } catch { return null }
 }
 
-/** Must run before the app is ready: lets <audio> stream (and seek) from lokal-stream://. */
-function registerStreamScheme(protocol) {
-  protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { stream: true, supportFetchAPI: true, bypassCSP: true, corsEnabled: true } }])
+const streamScheme = {
+  scheme: SCHEME,
+  privileges: { stream: true, supportFetchAPI: true, bypassCSP: true, corsEnabled: true },
 }
 
 const PASS_HEADERS = ['content-type', 'content-length', 'content-range', 'accept-ranges']
@@ -1115,4 +1115,4 @@ function musicVideoStream(id, range) {
   return videoStream(id, range, (u, init) => require('electron').net.fetch(u, init))
 }
 
-module.exports = { registerOnlineHandlers, registerStreamScheme, registerStreamProtocol, search, streamOptions, providers, songAudioFor, resolvedSourceAudio, listMusicVideos, prepareMusicVideoFor, musicVideoStream, getYouTubeMusicCredentials }
+module.exports = { registerOnlineHandlers, streamScheme, registerStreamProtocol, search, streamOptions, providers, songAudioFor, resolvedSourceAudio, listMusicVideos, prepareMusicVideoFor, musicVideoStream, getYouTubeMusicCredentials }
