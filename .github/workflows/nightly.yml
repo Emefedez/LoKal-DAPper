@@ -204,7 +204,11 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: release-${{ matrix.os }}
-          path: release
+          path: |
+            release/*.exe
+            release/*.AppImage
+            release/*.deb
+            release/latest*.yml
 
   release:
     needs: [version, build]
@@ -325,10 +329,10 @@ jobs:
           prerelease: true
           draft: true
           files: |
-            release_all/**/*.exe
-            release_all/**/*.AppImage
-            release_all/**/*.deb
-            release_all/**/latest*.yml
+            release_all/*.exe
+            release_all/*.AppImage
+            release_all/*.deb
+            release_all/latest*.yml
             release-banner.png
           body: |
             ${{ steps.banner.outputs.md }}

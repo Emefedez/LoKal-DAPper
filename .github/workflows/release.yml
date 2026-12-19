@@ -223,7 +223,11 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: release-${{ matrix.os }}
-          path: release
+          path: |
+            release/*.exe
+            release/*.AppImage
+            release/*.deb
+            release/latest*.yml
 
   release:
     needs: [prepare, build]
@@ -442,10 +446,10 @@ jobs:
           tag_name: ${{ env.TAG }}
           target_commitish: ${{ needs.prepare.outputs.sha }}
           files: |
-            release_all/**/*.exe
-            release_all/**/*.AppImage
-            release_all/**/*.deb
-            release_all/**/latest*.yml
+            release_all/*.exe
+            release_all/*.AppImage
+            release_all/*.deb
+            release_all/latest*.yml
             release-banner.png
           draft: true
           body: |
