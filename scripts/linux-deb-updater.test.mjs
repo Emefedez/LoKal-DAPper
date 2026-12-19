@@ -7,7 +7,7 @@ const require = createRequire(import.meta.url)
 const { compareVersions, createLinuxDebUpdater, getInstalledDebVersion } = require('../electron/linuxDebUpdater.js')
 const release = {
   tag_name: 'desktop', name: 'Desktop — 16.1.4', draft: false, prerelease: false, body: 'Release notes',
-  assets: [{ name: 'lokal-music_16.1.4_amd64.deb', browser_download_url: 'https://github.com/lokal-music/desktop/releases/download/desktop/lokal-music_16.1.4_amd64.deb' }],
+  assets: [{ name: 'lokal-music_16.1.4_amd64.deb', browser_download_url: 'https://github.com/Emefedez/LoKal-DAPper/releases/download/desktop/lokal-music_16.1.4_amd64.deb' }],
 }
 test('compares stable numeric versions correctly', () => {
   assert.equal(compareVersions('16.1.4', '16.1.3'), 1)

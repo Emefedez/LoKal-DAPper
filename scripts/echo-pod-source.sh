@@ -12,4 +12,4 @@ if [[ "$(git -C "$echo_pod_source" rev-parse HEAD)" != "$echo_pod_revision" ]] |
   echo "This build requires a clean EchoPod $echo_pod_tag checkout at $echo_pod_revision." >&2
   exit 1
 fi
-echo_pod_source="$(cd "$echo_pod_source" && pwd)"
+echo_pod_source="$(cd "$echo_pod_source" && (pwd -W 2>/dev/null || pwd))"

@@ -13,8 +13,13 @@ NEW_SHA = 'b' * 40
 
 
 def package(release_id, version, tag=None, draft=False):
-    names = sorted(releases.REQUIRED) + [f'Lokal-{version}{suffix}' for suffix in
-        ('.exe', '.dmg', '.AppImage', '.deb', '-mac.zip')]
+    names = sorted(releases.REQUIRED) + [
+        f'LoKal-DAPper-Setup-{version}.exe',
+        f'LoKal-DAPper-{version}.AppImage',
+        f'LoKal-DAPper-{version}-arm64.AppImage',
+        f'lokal-music_{version}_amd64.deb',
+        f'lokal-music_{version}_arm64.deb',
+    ]
     return dict(id=release_id, tag_name=tag or 'v' + version, draft=draft,
                 body=f'Existing notes\n<!-- lokal-desktop version:{version} source:{SHA} -->',
                 assets=[dict(name=name, size=42) for name in names])
@@ -91,7 +96,16 @@ class DesktopReleaseTests(unittest.TestCase):
                 releases.plan('14.3.1', '14.3.1', exact=value)
 
     def test_incomplete_upload_never_changes_public_release_or_tag(self):
-        for missing in ('latest-mac.yml', 'Lokal-14.3.2.dmg'):
+        for missing in (
+            'latest.yml',
+            'latest-linux.yml',
+            'latest-linux-arm64.yml',
+            'LoKal-DAPper-Setup-14.3.2.exe',
+            'LoKal-DAPper-14.3.2.AppImage',
+            'LoKal-DAPper-14.3.2-arm64.AppImage',
+            'lokal-music_14.3.2_amd64.deb',
+            'lokal-music_14.3.2_arm64.deb',
+        ):
             staged = package(2, '14.3.2', draft=True)
             staged['assets'] = [a for a in staged['assets'] if a['name'] != missing]
             github = FakeGitHub(package(1, '14.3.1', 'desktop'), staged)

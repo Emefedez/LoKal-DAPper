@@ -11,7 +11,7 @@ import time
 VERSION = re.compile(r'\d+\.\d+\.\d+')
 MANAGED = re.compile(r'(?:v?\d+(?:\.\d+)+(?:[-.][\w.-]+)?|nightly-[\w.-]+)')
 MARKER = re.compile(r'<!-- lokal-desktop version:(\d+\.\d+\.\d+(?:-nightly\.\d+)?) source:([0-9a-f]{40}) -->')
-REQUIRED = {'latest.yml', 'latest-mac.yml', 'latest-linux.yml', 'latest-linux-arm64.yml'}
+REQUIRED = {'latest.yml', 'latest-linux.yml', 'latest-linux-arm64.yml'}
 
 
 def git(*args):
@@ -102,10 +102,17 @@ def prepare(github, args):
 def verify(release, version):
     assets = {asset['name']: asset for asset in release['assets']}
     if not REQUIRED <= assets.keys() or any(not assets[n]['size'] for n in REQUIRED):
-        raise ValueError('All four platform updater manifests must be uploaded before publication/cleanup')
-    for suffix in ('.exe', '.dmg', '.AppImage', '.deb', '-mac.zip'):
-        if not any(version in name and name.endswith(suffix) and asset['size'] > 0 for name, asset in assets.items()):
-            raise ValueError(f'Missing completed {suffix} package for {version}')
+        raise ValueError('All three platform updater manifests must be uploaded before publication/cleanup')
+    checks = (
+        ('Windows x64 .exe', lambda name: name.endswith('.exe')),
+        ('Linux x64 .AppImage', lambda name: name.endswith('.AppImage') and not name.endswith('-arm64.AppImage')),
+        ('Linux arm64 .AppImage', lambda name: name.endswith('-arm64.AppImage')),
+        ('Linux x64 .deb', lambda name: name.endswith('_amd64.deb')),
+        ('Linux arm64 .deb', lambda name: name.endswith('_arm64.deb')),
+    )
+    for label, matches in checks:
+        if not any(version in name and matches(name) and asset['size'] > 0 for name, asset in assets.items()):
+            raise ValueError(f'Missing completed {label} package for {version}')
 
 
 def marked_body(release, version, sha):
@@ -192,7 +199,7 @@ def cleanup(github, dry_run=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['prepare', 'nightly', 'promote', 'consolidate', 'cleanup'])
-    parser.add_argument('--repo', default=os.environ.get('GITHUB_REPOSITORY', 'lokal-music/desktop'))
+    parser.add_argument('--repo', default=os.environ.get('GITHUB_REPOSITORY', 'Emefedez/LoKal-DAPper'))
     parser.add_argument('--bump', choices=['patch', 'minor', 'major'], default='patch')
     parser.add_argument('--version', default='')
     parser.add_argument('--tag')
